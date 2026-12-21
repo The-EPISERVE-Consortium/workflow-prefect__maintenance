@@ -202,3 +202,42 @@ def test_log_lines_reach_stdout_under_prefects_logging():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          cwd=Path(__file__).resolve().parents[1]).stdout
     assert out.count("counted line") == 1
+
+
+def test_a_store_that_recovers_after_a_failed_read_is_not_written():
+    w = World()
+    reads = []
+
+    def get(name):
+        reads.append(name)
+        if len(reads) == 3:  # the first check's cursors are read, then the store fails once
+            raise StoreError("ConnectionError")
+        return w.data.get(name)
+
+    w.get = get
+    w.results[A].findings = [finding()]
+    with pytest.raises(RuntimeError, match="cursor store"):
+        w.nightly()
+    assert w.data == {}
+
+
+def test_reported_backups_are_passed_and_saved():
+    check("t", "seen", needs=("seen",))(lambda *a: [])
+    w = World()
+    w.results["t.seen"] = CheckResult("t.seen", "ok", True, cursor={"seen": ["x"]})
+    w.nightly()
+    assert w.seen_cursors["t.seen"] == {"seen": None}
+    w.nightly()
+    assert w.seen_cursors["t.seen"] == {"seen": ["x"]}
+
+
+def test_artifact_summarises_what_was_examined_and_found():
+    w = World()
+    w.results[A] = CheckResult(A, "ok", True, [finding("a"), finding("b")], examined="5 runs",
+                               cursor={"watermark": TUESDAY.isoformat()})
+    w.results[B] = CheckResult(B, "error", False, error_type="ValueError")
+    w.nightly()
+    text = w.artifacts[0]
+    assert "| Check | Status | Examined | critical | warning | info |" in text
+    assert f"| {A} | ok | 5 runs | 0 | 2 | 0 |" in text
+    assert f"| {B} | error (incomplete) | - | 0 | 1 | 0 |" in text

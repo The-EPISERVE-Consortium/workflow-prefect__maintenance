@@ -30,3 +30,9 @@ class Cursor:
 class Incomplete:
     """The check could not look at everything; its cursor must not move."""
     reason: str
+
+
+@dataclass(frozen=True)
+class Examined:
+    """How much a check looked at: counts only, for the report's summary."""
+    what: str

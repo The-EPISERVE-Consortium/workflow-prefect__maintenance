@@ -1,10 +1,11 @@
-"""What a check can reach. A source that cannot be connected to stays dead for the check."""
+"""What a check can reach. After GIVE_UP failed connections in a row a source stays dead for the check."""
 from pathlib import Path
 
 import requests
 
 ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 TIMEOUT = 30
+GIVE_UP = 3
 
 
 class Unreachable(Exception):
@@ -20,8 +21,13 @@ def context_spec(env) -> dict:
 
 
 class Client:
-    def __init__(self, source: str, base: str):
-        self.source, self.base, self.dead = source, base.rstrip("/"), False
+    def __init__(self, source: str, base: str, timeout: int = TIMEOUT):
+        self.source, self.base, self.timeout = source, base.rstrip("/"), timeout
+        self.failures = 0
+
+    @property
+    def dead(self) -> bool:
+        return self.failures >= GIVE_UP
 
     def _options(self) -> dict:
         return {}
@@ -30,10 +36,11 @@ class Client:
         if self.dead:
             raise Unreachable(self.source)
         try:
-            reply = requests.request(method, self.base + path, timeout=TIMEOUT, **self._options(), **kwargs)
+            reply = requests.request(method, self.base + path, timeout=self.timeout, **self._options(), **kwargs)
         except requests.ConnectionError:
-            self.dead = True
+            self.failures += 1
             raise Unreachable(self.source) from None
+        self.failures = 0
         reply.raise_for_status()
         return reply.json()
 
@@ -79,12 +86,12 @@ class Kubernetes(Client):
 
 
 class Context:
-    def __init__(self, spec: dict):
-        self._spec, self._clients = spec, {}
+    def __init__(self, spec: dict, timeout: int = TIMEOUT):
+        self._spec, self._timeout, self._clients = spec, timeout, {}
 
     def _client(self, key, cls, source):
         if key not in self._clients:
-            self._clients[key] = cls(source, self._spec[key])
+            self._clients[key] = cls(source, self._spec[key], self._timeout)
         return self._clients[key]
 
     catalog = property(lambda self: self._client("catalog", Catalog, "Catalog"))

@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -57,16 +58,35 @@ def test_backup_state():
     found, other = split(health.backups(ctx, {"schedules": ["gone", "paused", "old", "bad", "good"]}, CURSOR))
     assert [s for s, _ in found] == ["gone", "paused", "old", "bad"]
     assert "2 errors, 3 warnings" in found[3][1]
-    assert other == [Cursor({"watermark": NOW.isoformat()})]
+    assert [len(o.data["seen"]) for o in other] == [1]
 
 
-def test_failed_backup_is_an_event_even_after_a_newer_one():
-    ctx = k8s(schedules=[schedule("d")],
-              backups=[backup("in", "d", "Failed", ago=timedelta(hours=20)),
-                       backup("out", "d", "Failed", ago=timedelta(hours=40)),
-                       backup("new", "d", ago=timedelta(hours=1))])
-    found, _ = split(health.backups(ctx, {"schedules": ["d"]}, CURSOR))
-    assert len(found) == 1 and "backup in Failed" in found[0][1]
+def failed_events(backups, seen):
+    ctx = k8s(schedules=[schedule("d")], backups=backups + [backup("new", "d", ago=timedelta(hours=1))])
+    found, other = split(health.backups(ctx, {"schedules": ["d"]}, {"seen": seen}))
+    return [s for s, _ in found], other[0].data["seen"]
+
+
+def test_first_run_reports_failures_of_the_last_24_hours():
+    found, seen = failed_events([backup("in", "d", "Failed", ago=timedelta(hours=20)),
+                                 backup("out", "d", "Failed", ago=timedelta(hours=40))], None)
+    assert found == ["in"] and len(seen) == 2
+
+
+def test_a_failure_is_reported_once_however_old_its_times_are():
+    """Velero gives no time of failure: a backup can fail long after the time it carries."""
+    old = backup("slow", "d", ago=timedelta(days=3))
+    _, seen = failed_events([old], None)
+    failed = backup("slow", "d", "Failed", ago=timedelta(days=3))
+    found, seen = failed_events([failed], seen)
+    assert found == ["slow"]
+    assert failed_events([failed], seen)[0] == []
+
+
+def test_the_remembered_failures_fit_a_prefect_variable():
+    many = [backup(f"weekly-openproject-2026122104{i:04}", "d", "Failed", ago=timedelta(days=2)) for i in range(900)]
+    _, seen = failed_events(many, [])
+    assert len(json.dumps(seen)) < 5000
 
 
 @pytest.mark.parametrize("broken", ["schedules", "backups"])
@@ -83,7 +103,7 @@ def certificate(name, days, ready="True"):
 
 
 def test_certificates_and_hosts(monkeypatch):
-    def expiry(host, port):
+    def expiry(host, port, timeout):
         if host == "down":
             raise OSError("refused")
         return NOW + timedelta(days={"soon": 5, "fine": 60}[host])
@@ -96,7 +116,7 @@ def test_certificates_and_hosts(monkeypatch):
 
 
 def test_hosts_are_checked_when_the_certificate_list_fails(monkeypatch):
-    monkeypatch.setattr(health, "tls_expiry", lambda host, port: NOW + timedelta(days=1))
+    monkeypatch.setattr(health, "tls_expiry", lambda host, port, timeout: NOW + timedelta(days=1))
     ctx = k8s(certificates=requests.HTTPError("403"))
     found, other = split(health.certificates(ctx, {"hosts": ["h:443"]}, None))
     assert [s for s, _ in found] == ["certificates", "h:443"]

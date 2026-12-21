@@ -18,7 +18,7 @@ class Reply:
             raise requests.HTTPError(str(self.status_code))
 
 
-def test_connection_error_marks_the_source_dead(monkeypatch):
+def test_three_connection_errors_in_a_row_mark_the_source_dead(monkeypatch):
     calls = []
 
     def request(*args, **kwargs):
@@ -27,10 +27,10 @@ def test_connection_error_marks_the_source_dead(monkeypatch):
 
     monkeypatch.setattr(requests, "request", request)
     ctx = Context(SPEC)
-    for _ in range(2):
+    for _ in range(5):
         with pytest.raises(Unreachable, match="Prefect"):
             ctx.prefect.post("/x", {})
-    assert len(calls) == 1
+    assert len(calls) == 3 and ctx.prefect.dead
 
 
 def test_k8s_list_follows_continue(monkeypatch):
@@ -50,3 +50,30 @@ def test_http_error_is_not_unreachable(monkeypatch):
     monkeypatch.setattr(requests, "request", lambda *a, **k: Reply({}, 500))
     with pytest.raises(requests.HTTPError):
         Context(SPEC).doip.record("q1")
+
+
+def test_a_success_resets_the_count(monkeypatch):
+    outcomes = [requests.ConnectionError(), requests.ConnectionError(), Reply({}),
+                requests.ConnectionError(), requests.ConnectionError()]
+
+    def request(*args, **kwargs):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(requests, "request", request)
+    client = Context(SPEC).doip
+    for _ in range(5):
+        try:
+            client.record("q1")
+        except Unreachable:
+            pass
+    assert not client.dead
+
+
+def test_the_configured_timeout_is_used(monkeypatch):
+    seen = []
+    monkeypatch.setattr(requests, "request", lambda *a, timeout, **k: seen.append(timeout) or Reply({}))
+    Context(SPEC, timeout=7).doip.record("q1")
+    assert seen == [7]

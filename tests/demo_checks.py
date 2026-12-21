@@ -65,3 +65,10 @@ def unreach(ctx, settings, cursor):
     from maintenance.context import Unreachable
     raise Unreachable("Prefect")
     yield
+
+
+@check("demo", "timeout")
+def timeout_of_context(ctx, settings, cursor):
+    from maintenance.findings import Examined
+    yield finding("timeout", str(ctx.doip.timeout))
+    yield Examined("1 thing")

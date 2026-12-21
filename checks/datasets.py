@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from maintenance.findings import Finding, Incomplete
+from maintenance.context import Unreachable
+from maintenance.findings import Examined, Finding, Incomplete
 from maintenance.registry import check
 
 WEEKLY_DAYS = 8
@@ -18,13 +19,18 @@ def stale(ctx, settings, cursor):
     def warn(subject, message):
         return Finding("datasets", "stale", "warning", subject, message)
 
+    records = skipped = 0
     for dataset in ctx.catalog.datasets():
         qid = dataset["name"]
         if qid in static:
+            skipped += 1
             continue
+        records += 1
         try:
             record = ctx.doip.record(qid)
-        except (requests.RequestException, ValueError) as exc:
+        except (requests.RequestException, ValueError, Unreachable) as exc:
+            if isinstance(exc, Unreachable) and ctx.doip.dead:
+                raise  # the server is gone, not just this request
             yield warn(qid, f"record not readable ({type(exc).__name__})")
             yield Incomplete("a record could not be read")
             continue
@@ -36,3 +42,4 @@ def stale(ctx, settings, cursor):
         limit = limits.get(qid) or (WEEKLY_DAYS if qid in weekly else settings.get("max_age_days", 2))
         if now - modified > timedelta(days=limit):
             yield warn(qid, f"not updated since {modified:%Y-%m-%d} (limit {limit} days)")
+    yield Examined(f"{records} records, {skipped} static skipped")

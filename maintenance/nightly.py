@@ -10,7 +10,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from maintenance.cursors import CursorStore, StoreError, window
-from maintenance.findings import Finding
+from maintenance.findings import SEVERITIES, Finding
 from maintenance.mail import build_message
 from maintenance.registry import REGISTRY
 
@@ -35,15 +35,20 @@ def _read(store, keys, now):
     """Cursor values per check. After the first failure the store is not asked again."""
     cursors, nights, notes, down = {}, {}, [], False
     for key in keys:
-        mark = None
+        mark = seen = None
+        needs = REGISTRY[key].needs
         if not down:
             try:
-                if "window" in REGISTRY[key].needs:
+                if "window" in needs:
                     mark = store.watermark(key)
+                if "seen" in needs:
+                    seen = store.seen(key)
                 nights[key] = store.withheld_nights(key)
             except (StoreError, ValueError):
                 down = True
-        if "window" in REGISTRY[key].needs:
+        if "seen" in needs:
+            cursors[key] = {"seen": seen}
+        if "window" in needs:
             w = window(mark, now)
             cursors[key] = {"window": {"start": w.start.isoformat(), "end": w.end.isoformat(), "note": w.note}}
             if w.note:
@@ -68,7 +73,7 @@ def nightly(config, deps: Deps) -> None:
     results = deps.run(keys, config, deps.spec, cursors=cursors)
 
     findings, _ = deps.sanitizer.findings(config.problems)
-    withheld, status = set(), []
+    withheld, rows = set(), []
     for key in keys:
         result = results[key]
         cleaned, hidden = deps.sanitizer.findings(result.findings + _failure(key, result, config))
@@ -78,8 +83,10 @@ def nightly(config, deps: Deps) -> None:
             count = nights.get(key, 0) + 1
             if count >= WITHHELD_NIGHTS:
                 notes.append(f"{key}: output withheld for {count} nights")
-        line = f"{key}: {result.status}" + ("" if result.complete else " (incomplete)")
-        status.append(line)
+        counts = [sum(f.severity == severity for f in cleaned) for severity in SEVERITIES]
+        state = result.status + ("" if result.complete else " (incomplete)")
+        rows.append(f"| {key} | {state} | {result.examined or '-'} | " + " | ".join(map(str, counts)) + " |")
+        line = f"{key}: {state}"
         log.info("%s, %d findings%s", line, len(cleaned), f", {result.error_type}" if result.error_type else "")
         if deps.debug and result.output:
             shown, _ = deps.sanitizer.findings([Finding("debug", "debug", "info", key, result.output)])
@@ -96,11 +103,11 @@ def nightly(config, deps: Deps) -> None:
             reported = False
             problems.append(f"mail not sent ({type(exc).__name__})")
     try:
-        deps.artifact(_artifact(findings, notes, status, deps.now))
+        deps.artifact(_artifact(findings, notes, rows, deps.now))
     except Exception as exc:
         problems.append(f"artifact not created ({type(exc).__name__})")
 
-    if reported:
+    if reported and not store_down:  # after a failed read nothing is written
         problems += _save(deps.store, keys, results, nights, withheld)
     if problems:
         raise RuntimeError("; ".join(problems))
@@ -110,23 +117,26 @@ def _save(store, keys, results, nights, withheld) -> list:
     """Each cursor on its own; one that cannot be saved repeats its events next time."""
     problems = []
     for key in keys:
-        if key not in nights:
-            continue  # could not be read, so it is not written
         result = results[key]
         try:
             count = nights[key] + 1 if key in withheld else 0
             if count != nights[key]:
                 store.set_withheld_nights(key, count)
             if result.complete and key not in withheld and result.cursor:
-                store.set_watermark(key, datetime.fromisoformat(result.cursor["watermark"]))
+                if "watermark" in result.cursor:
+                    store.set_watermark(key, datetime.fromisoformat(result.cursor["watermark"]))
+                if "seen" in result.cursor:
+                    store.set_seen(key, result.cursor["seen"])
         except (StoreError, ValueError):
             problems.append(f"cursor of {key} not saved")
     return problems
 
 
-def _artifact(findings, notes, status, now) -> str:
-    out = [f"# Maintenance {now:%Y-%m-%d %H:%M} UTC", ""]
-    out += [f"- {line}" for line in status] + [f"- note: {note}" for note in notes] + [""]
+def _artifact(findings, notes, rows, now) -> str:
+    out = [f"# Maintenance {now:%Y-%m-%d %H:%M} UTC", "",
+           "| Check | Status | Examined | " + " | ".join(SEVERITIES) + " |",
+           "|---" * (3 + len(SEVERITIES)) + "|"]
+    out += rows + [""] + [f"- note: {note}" for note in notes] + [""]
     if findings:
         out += ["```json", json.dumps([f.to_dict() for f in findings], indent=2), "```"]
     else:

@@ -1,4 +1,5 @@
-"""Watermarks and counters, kept as Prefect variables."""
+"""Watermarks, counters and reported events, kept as Prefect variables."""
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -45,6 +46,13 @@ class CursorStore:
 
     def set_watermark(self, key: str, at: datetime) -> None:
         self._set(_name("watermark", key), at.isoformat())
+
+    def seen(self, key: str) -> list | None:
+        value = self._get(_name("seen", key))
+        return json.loads(value) if value else None
+
+    def set_seen(self, key: str, seen: list) -> None:
+        self._set(_name("seen", key), json.dumps(seen))
 
     def withheld_nights(self, key: str) -> int:
         return int(self._get(_name("withheld", key)) or 0)

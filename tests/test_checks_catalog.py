@@ -2,11 +2,13 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 import requests
 
 from checks.datasets import stale
 from checks.schema import missing_descriptions
-from maintenance.findings import Finding, Incomplete
+from maintenance.context import Unreachable
+from maintenance.findings import Examined, Finding, Incomplete
 
 
 def package(qid="q1", **files):
@@ -26,7 +28,7 @@ def ctx(packages, records=None):
             raise value
         return value
     return SimpleNamespace(catalog=SimpleNamespace(datasets=lambda: packages),
-                           doip=SimpleNamespace(record=record))
+                           doip=SimpleNamespace(record=record, dead=False))
 
 
 def subjects(items):
@@ -38,13 +40,13 @@ def test_file_without_schema_and_column_without_description():
                         c="{broken")]
     found = list(missing_descriptions(ctx(packages), {}, None))
     assert subjects(found) == ["q1/a.parquet", "q1/b.parquet:x", "q1/c.parquet"]
-    assert all(f.severity == "warning" for f in found)
+    assert all(f.severity == "warning" for f in found if isinstance(f, Finding))
 
 
 def test_ignored_files_and_columns():
     packages = [package(a=None, b=[{"name": "x"}])]
     settings = {"ignore": ["a.parquet", "b.parquet:x"]}
-    assert list(missing_descriptions(ctx(packages), settings, None)) == []
+    assert subjects(missing_descriptions(ctx(packages), settings, None)) == []
 
 
 def record(days):
@@ -82,3 +84,25 @@ def test_a_dataset_can_have_its_own_day_limit():
     records = {"monthly": record(20), "late": record(40), "w1": record(20)}
     settings = SETTINGS | {"limits": {"monthly": 35, "late": 35, "w1": 30}}
     assert subjects(stale(ctx(packages, records), settings, None)) == ["late"]
+
+
+def test_a_failed_connection_for_one_record_does_not_stop_the_others():
+    packages = [package("a"), package("b")]
+    records = {"a": Unreachable("DOIP server"), "b": record(5)}
+    found = list(stale(ctx(packages, records), SETTINGS, None))
+    assert subjects(found) == ["a", "b"] and any(isinstance(i, Incomplete) for i in found)
+
+
+def test_a_dead_source_ends_the_check():
+    c = ctx([package("a")], {"a": Unreachable("DOIP server")})
+    c.doip.dead = True
+    with pytest.raises(Unreachable):
+        list(stale(c, SETTINGS, None))
+
+
+def test_checks_say_what_they_examined():
+    packages = [package(a=None, b=None), package("s1")]
+    found = list(missing_descriptions(ctx(packages), {}, None))
+    assert found[-1] == Examined("2 data files of 2 datasets")
+    found = list(stale(ctx(packages, {"q1": record(0)}), SETTINGS, None))
+    assert found[-1] == Examined("1 records, 1 static skipped")

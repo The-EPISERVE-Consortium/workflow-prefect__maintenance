@@ -79,3 +79,9 @@ def test_unreachable_source_is_a_finding():
     r = run(["demo.unreach"])["demo.unreach"]
     assert (r.status, r.complete) == ("ok", False)
     assert [(f.subject, f.message) for f in r.findings] == [("Prefect", "Prefect not reachable")]
+
+
+def test_item_limit_and_examined_pass_between_the_processes():
+    config = Config({"demo": {"timeout": {"item_timeout_seconds": 7}}})
+    r = run_checks(["demo.timeout"], config, {"doip": "http://d"})["demo.timeout"]
+    assert [f.message for f in r.findings] == ["7"] and r.examined == "1 thing"

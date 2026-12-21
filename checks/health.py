@@ -2,17 +2,20 @@
 import socket
 import ssl
 from datetime import datetime, timedelta, timezone
+from hashlib import sha1
 
 import requests
 
 from maintenance.context import Unreachable
 from maintenance.cron import cron_interval
-from maintenance.findings import Cursor, Finding, Incomplete
+from maintenance.findings import Cursor, Examined, Finding, Incomplete
 from maintenance.registry import check
 
 VELERO = "/apis/velero.io/v1/namespaces/velero"
 FAILED = {"PartiallyFailed", "Failed", "FailedValidation"}
 LATE = timedelta(hours=6)
+FIRST = timedelta(hours=24)  # what the first run reports of past failures
+REMEMBERED = 300  # a Prefect variable holds 5000 characters
 
 
 def _time(backup: dict) -> datetime:
@@ -27,7 +30,7 @@ def _outcome(backup: dict) -> str:
             f"{status.get('errors', 0)} errors, {status.get('warnings', 0)} warnings")
 
 
-@check("health", "backups", needs=("window",))
+@check("health", "backups", needs=("seen",))
 def backups(ctx, settings, cursor):
     def warn(subject, message):
         return Finding("health", "backups", "warning", subject, message)
@@ -55,17 +58,24 @@ def backups(ctx, settings, cursor):
         elif now - _time(done[-1]) > cron_interval(spec["schedule"]) + LATE:
             yield warn(name, f"last completed backup is from {_time(done[-1]):%Y-%m-%d %H:%M} UTC")
 
-    start = datetime.fromisoformat(cursor["window"]["start"])
-    end = datetime.fromisoformat(cursor["window"]["end"])
+    # Velero records no time of failure, so failed backups are remembered, not judged by a window.
+    seen = (cursor or {}).get("seen")
+    failed = []
     for backup in sorted(every, key=_time):
+        if backup.get("status", {}).get("phase") not in FAILED:
+            continue
         name = backup["metadata"]["name"]
-        if backup.get("status", {}).get("phase") in FAILED and name not in reported and start < _time(backup) <= end:
+        mark = sha1(name.encode()).hexdigest()[:10]
+        failed.append(mark)
+        new = mark not in seen if seen is not None else _time(backup) > now - FIRST
+        if new and name not in reported:
             yield warn(name, _outcome(backup))
-    yield Cursor({"watermark": end.isoformat()})
+    yield Examined(f"{len(settings.get('schedules', []))} schedules, {len(every)} backups")
+    yield Cursor({"seen": failed[-REMEMBERED:]})
 
 
-def tls_expiry(host: str, port: int) -> datetime:
-    with socket.create_connection((host, port), timeout=30) as raw:
+def tls_expiry(host: str, port: int, timeout: int = 30) -> datetime:
+    with socket.create_connection((host, port), timeout=timeout) as raw:
         with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
             seconds = ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"])
     return datetime.fromtimestamp(seconds, timezone.utc)
@@ -97,9 +107,10 @@ def certificates(ctx, settings, cursor):
     for entry in settings.get("hosts", []):
         host, port = entry.rsplit(":", 1)
         try:
-            expires = tls_expiry(host, int(port))
+            expires = tls_expiry(host, int(port), settings.get("item_timeout_seconds", 30))
         except (OSError, ValueError, KeyError) as exc:
             yield warn(entry, f"TLS check failed ({type(exc).__name__})")
             continue
         if expires < soon:
             yield warn(entry, f"expires {expires:%Y-%m-%d}")
+    yield Examined(f"{len(found)} certificates, {len(settings.get('hosts', []))} hosts")

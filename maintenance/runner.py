@@ -27,6 +27,7 @@ class CheckResult:
     output: str = ""  # stderr of the check, never released unsanitized
     error_type: str | None = None
     cursor: dict | None = None
+    examined: str | None = None
 
 
 def _kill(proc, sig):
@@ -96,6 +97,8 @@ def _run(key: str, limit: float, request: dict) -> CheckResult:
             result.findings.append(Finding.from_dict(message["finding"]))
         elif "cursor" in message:
             result.cursor = message["cursor"]
+        elif "examined" in message:
+            result.examined = message["examined"]
         elif "incomplete" in message:
             incomplete = True
         elif "error" in message:
@@ -118,7 +121,8 @@ def run_checks(keys, config, context_spec: dict, parallel: int = 4, cursors: dic
     cursors = cursors or {}
 
     def one(key):
-        request = {"settings": config.settings(key), "context": context_spec, "cursor": cursors.get(key)}
+        request = {"settings": config.settings(key), "context": context_spec, "cursor": cursors.get(key),
+                   "item_timeout": config.item_timeout(key)}
         return _run(key, config.timeout(key), request)
 
     with ThreadPoolExecutor(parallel) as pool:

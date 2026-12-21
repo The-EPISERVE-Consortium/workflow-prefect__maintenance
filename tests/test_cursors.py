@@ -77,3 +77,12 @@ def test_rest_store_errors_raise_store_error(monkeypatch, failure):
         rest_store("http://x/api").watermark("a.b")
     with pytest.raises(StoreError):
         rest_store("http://x/api").set_watermark("a.b", NOW)
+
+
+def test_seen_round_trip():
+    data = {}
+    store = CursorStore(data.get, data.__setitem__)
+    assert store.seen("health.backups") is None
+    store.set_seen("health.backups", ["a"])
+    assert store.seen("health.backups") == ["a"]
+    assert list(data) == ["maintenance__seen__health__backups"]

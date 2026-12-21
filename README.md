@@ -24,6 +24,10 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - A check's watermark (`maintenance__watermark__*`) moves only when the check saw everything, nothing
   of it was withheld and the run was reported. The first run looks back 24 h, never more than 7 days.
 - Every check runs in its own process group with a time limit (default 120 s).
+- Failed backups are remembered once reported (`maintenance__seen__health__backups`), since Velero
+  records no time of failure.
+- The artifact starts with a table: each check, what it examined and its findings by severity.
+- After a failed cursor read nothing is written in that run.
 - Everything released is sanitized with gitleaks and the flow's own secret values are masked. This
   lowers the risk; it is no guarantee. If sanitizing fails, the text is withheld.
 - Parameters: `test_mail=True` only sends a test mail; `debug=True` adds the checks' sanitized output

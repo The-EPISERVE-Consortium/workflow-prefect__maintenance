@@ -1,7 +1,7 @@
 """Flow runs from the Prefect API."""
 from datetime import datetime
 
-from maintenance.findings import Cursor, Finding
+from maintenance.findings import Cursor, Examined, Finding
 
 PAGE = 200
 
@@ -42,9 +42,11 @@ def failures(ctx, cursor, category: str, wanted, info=()):
     start, end = parse(cursor["window"]["start"]), parse(cursor["window"]["end"])
     names = deployment_names(ctx.prefect)
     groups = {}
+    found = 0
     for run in failed_runs(ctx.prefect, start, end):
         name = names.get(run["deployment_id"], f"no deployment ({run['name']})")
         if wanted(name):
+            found += 1
             groups.setdefault((name, run["deployment_id"]), []).append(run)
     for (name, deployment_id), runs in sorted(groups.items(), key=lambda g: g[0][0]):
         last = max(runs, key=lambda run: parse(run["end_time"]))
@@ -54,4 +56,5 @@ def failures(ctx, cursor, category: str, wanted, info=()):
             message += ", succeeded since"
         message += f": {(last['state'].get('message') or '')[:500]}"
         yield Finding(category, "failed_runs", "info" if name in info else "warning", name, message)
+    yield Examined(f"{found} failed runs since {start:%m-%d %H:%M} UTC")
     yield Cursor({"watermark": end.isoformat()})
