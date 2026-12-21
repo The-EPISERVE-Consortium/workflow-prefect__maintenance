@@ -90,6 +90,15 @@ class Git:
     def steps(self, checkpoint: str, head: str, limit: int) -> list:
         return self._run("rev-list", "--first-parent", "--reverse", f"{checkpoint}..{head}").split()[:limit]
 
+    def first_parents(self, head: str, limit: int) -> list:
+        """The head and its first parents, newest first."""
+        return self._run("rev-list", "--first-parent", "-n", str(limit), head).split()
+
+    def patch(self, sha: str) -> str:
+        """What gitleaks will read; also fetches the file contents it needs."""
+        extra = ["--remerge-diff"] if self.is_merge(sha) else []
+        return self._run("log", "-p", "-U0", "--no-ext-diff", "--no-textconv", "-1", *extra, sha)
+
     def commits(self, since: str, step: str, exclude: str | None = None) -> list:
         without = [f"^{exclude}"] if exclude else []
         return self._run("rev-list", "--reverse", "--topo-order", f"{since}..{step}", *without).split()

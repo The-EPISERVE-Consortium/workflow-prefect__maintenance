@@ -1,4 +1,5 @@
 """What a check can reach. After GIVE_UP failed connections in a row a source stays dead for the check."""
+import os
 from pathlib import Path
 
 import requests
@@ -16,6 +17,7 @@ class Unreachable(Exception):
 
 def context_spec(env) -> dict:
     return {"catalog": "https://data.episerve.zib.de", "doip": "https://doip.episerve.zib.de",
+            "github": "https://api.github.com",
             "prefect": env.get("PREFECT_API_URL", "http://prefect-server.default.svc:4200/api"),
             "k8s": env.get("K8S_API_URL", "https://kubernetes.default.svc")}
 
@@ -85,6 +87,12 @@ class Kubernetes(Client):
                 return items
 
 
+class GitHub(Client):
+    def _options(self) -> dict:
+        token = os.environ.get("GITHUB_TOKEN")
+        return {"headers": {"Authorization": f"Bearer {token}"}} if token else {}
+
+
 class Context:
     def __init__(self, spec: dict, timeout: int = TIMEOUT):
         self._spec, self._timeout, self._clients = spec, timeout, {}
@@ -98,4 +106,5 @@ class Context:
     catalog = property(lambda self: self._client("catalog", Catalog, "Catalog"))
     doip = property(lambda self: self._client("doip", Doip, "DOIP server"))
     prefect = property(lambda self: self._client("prefect", Client, "Prefect"))
+    github = property(lambda self: self._client("github", GitHub, "GitHub"))
     k8s = property(lambda self: self._client("k8s", Kubernetes, "Kubernetes API"))

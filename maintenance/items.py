@@ -3,10 +3,40 @@
 A record: item, first and last attempt, last success (Unix seconds), saved state, the unit that
 failed last and how often, and since when the item is no longer listed.
 """
+import time
+
 from maintenance.cursors import item_mark
+from maintenance.findings import ItemDone, Items, ItemStart
 
 STALE_DAYS = 7
 DAY = 86400
+
+
+class ItemError(Exception):
+    """An item that could not be checked; the text goes into the report."""
+
+
+def loop(names: list, cursor: dict, deadline: float, finding, check_item):
+    """The item loop of a check. finding(severity, subject, message) makes the check's own notes;
+    check_item(name, record) yields an item's lines and returns False if it did not succeed."""
+    if only := cursor.get("only"):
+        names = [name for name in names if name in only]
+    records = cursor.get("items", {})
+    yield Items(tuple(names))
+    for item, days in stale(names, records, int(time.time())):
+        yield finding("warning", item, f"not checked successfully for {days} days")
+    queue = order(names, records)
+    for n, name in enumerate(queue):
+        if time.monotonic() >= deadline:
+            yield finding("info", "run", f"not checked in this run: {', '.join(queue[n:])}")
+            return
+        yield ItemStart(name)
+        try:
+            ok = yield from check_item(name, records.get(item_mark(name)))
+        except ItemError as exc:
+            yield ItemDone(name, False, str(exc))
+            continue
+        yield ItemDone(name, ok is not False)
 
 
 def _empty(item: str) -> dict:
