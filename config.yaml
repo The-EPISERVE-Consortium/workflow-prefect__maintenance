@@ -1,0 +1,21 @@
+datasets:
+  stale:
+    timeout_seconds: 600
+    max_age_days: 2
+    weekly: [q0602352424740, q9195450136888]
+    static: [q4964349365217, q1654938992459, q7514381185897]
+schema:
+  missing_descriptions:
+    ignore:            # a file, or file:column
+      - nextstrain_rsv_a_metadata.parquet
+      - nextstrain_rsv_b_metadata.parquet
+      - VIW_FID_EPI.parquet:GEOSPREAD_COMMENTS
+flows:
+  failed_runs:
+    info_deployments: [model-runner, manual]
+health:
+  backups:
+    schedules: [daily-ckan, daily-default, daily-openproject, weekly-ckan, weekly-default, weekly-openproject]
+  certificates:
+    warn_days: 14
+    hosts: ["episerve.zib.de:443", "lake-episerve.zib.de:443"]
