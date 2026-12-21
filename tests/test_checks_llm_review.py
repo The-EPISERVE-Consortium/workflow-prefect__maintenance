@@ -196,10 +196,10 @@ def test_without_a_key_nothing_is_started(tmp_path, monkeypatch):
     assert messages(items) == ["ZIB_API_KEY is not set in the flow run"] and len(items) == 1
 
 
-def test_a_model_call_has_ten_minutes_and_32000_tokens_unless_set_otherwise(tmp_path, monkeypatch):
+def test_a_model_call_has_five_minutes_and_16000_tokens_unless_set_otherwise(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch)
     world.repo.commit({"a.py": "1\n"})
     world.run()
-    assert world.limits == (600, 32_000)
+    assert world.limits == (300, 16_000)
     world.run(settings={**SETTINGS, "model_timeout_seconds": 90, "max_tokens": 5000})
     assert world.limits == (90, 5000)
