@@ -23,3 +23,40 @@ health:
     hosts: ["episerve.zib.de:443", "lake-episerve.zib.de:443"]
   github_token:
     warn_days: 14                  # the cluster's GITHUB_TOKEN; GitHub reports its expiry date
+code:
+  secrets:
+    repositories: &repositories      # public repositories that are not forks are found by themselves
+      extra: [workflow-prefect__scrape-x, episerve_playbooks]   # private ones
+      forks:                         # only what is not in the upstream branch is looked at
+        episerve_doip_server: {upstream: "https://github.com/MaRDI4NFDI/mardi_doip_server.git", branch: main}
+        epiworldjs: {upstream: "https://github.com/UofUEpiBio/epiworldjs.git", branch: main}
+        matsim-episim: {upstream: "https://github.com/matsim-org/matsim-episim.git", branch: master}
+        ckanext-parquet: {upstream: "https://github.com/DataShades/ckanext-parquet.git", branch: master}
+  llm_review:
+    repositories: *repositories
+    url: https://llm.science-berlin.de/v1/chat/completions
+    model: zib/konrad-1x
+    reviews:                         # a further review of the same commits is one more entry here
+      security:
+        question: >-
+          Does this change add a security problem, such as a missing login check, injection,
+          or data exposed publicly?
+      documentation:
+        question: >-
+          Is the documentation in the repository (README, CLAUDE.md, docstrings) still correct
+          after this change? Name each statement the change makes wrong.
+        context: [README.md, CLAUDE.md]
+    exclude: ["*.lock", package-lock.json, poetry.lock, uv.lock, "*.csv", "*.tsv", "*.parquet", "*.gz",
+              "*.zip", "*.png", "*.jpg", "*.pdf", "*.wasm", ".env*", "*.pem", "*.key",
+              "*sealed-secret*.yaml", "*-sealed-secret.yaml"]
+  dependencies:
+    namespaces: [default, ckan, openproject]
+    flow_images:                     # pulled anew by every flow run
+      - ghcr.io/the-episerve-consortium/sync-ckan-with-lakefs:latest
+      - ghcr.io/the-episerve-consortium/workflow-prefect__dataset-downloader:latest
+      - ghcr.io/the-episerve-consortium/workflow-prefect__model-runner:main
+      - ghcr.io/the-episerve-consortium/workflow-prefect__ai-blackboard-orchestrator:main
+      - ghcr.io/the-episerve-consortium/workflow-prefect__ai-blackboard-task-runner:main
+      - ghcr.io/the-episerve-consortium/workflow-prefect__maintenance:latest
+      - ghcr.io/the-episerve-consortium/workflow-prefect__scrape-x:latest
+    ignore: []                       # vulnerability IDs that are accepted

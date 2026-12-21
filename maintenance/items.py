@@ -20,7 +20,7 @@ def loop(names: list, cursor: dict, deadline: float, finding, check_item):
     """The item loop of a check. finding(severity, subject, message) makes the check's own notes;
     check_item(name, record) yields an item's lines and returns False if it did not succeed."""
     if only := cursor.get("only"):
-        names = [name for name in names if name in only]
+        names = [name for name in names if name in only or name.split(":")[0] in only]
     records = cursor.get("items", {})
     yield Items(tuple(names))
     for item, days in stale(names, records, int(time.time())):

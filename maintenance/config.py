@@ -8,6 +8,8 @@ from maintenance.findings import Finding
 from maintenance.registry import REGISTRY
 
 TIMEOUT, ITEM_TIMEOUT = 120, 30
+# checks that work through repositories or images: (whole check, one item or model call)
+LIMITS = {"code.secrets": (1800, 300), "code.dependencies": (1800, 300), "code.llm_review": (3600, 300)}
 
 
 class Config:
@@ -33,10 +35,10 @@ class Config:
         return self.settings(key).get("enabled", True)
 
     def timeout(self, key: str) -> int:
-        return self.settings(key).get("timeout_seconds", TIMEOUT)
+        return self.settings(key).get("timeout_seconds", LIMITS.get(key, (TIMEOUT, ITEM_TIMEOUT))[0])
 
     def item_timeout(self, key: str) -> int:
-        return self.settings(key).get("item_timeout_seconds", ITEM_TIMEOUT)
+        return self.settings(key).get("item_timeout_seconds", LIMITS.get(key, (TIMEOUT, ITEM_TIMEOUT))[1])
 
 
 def load_config(path) -> Config:

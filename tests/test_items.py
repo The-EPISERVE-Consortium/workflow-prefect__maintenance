@@ -5,7 +5,7 @@ import pytest
 from maintenance.config import Config
 from maintenance.cursors import CursorStore, item_mark
 from maintenance.findings import Finding
-from maintenance.items import order, saved, stale
+from maintenance.items import loop, order, saved, stale
 from maintenance.nightly import Deps, nightly
 from maintenance.registry import REGISTRY, check
 from maintenance.runner import CheckResult, ItemResult
@@ -258,3 +258,9 @@ def test_an_absent_item_without_a_checkpoint_is_not_reported():
     world.set_items({}, names=[])
     world.nightly()
     assert not absent_line(world) and world.record("image")["absent_since"] is None
+
+
+def test_only_matches_the_item_or_its_repository():
+    lines = list(loop(["a:security", "b:security", "c"], {"only": ["a", "c"]}, float("inf"), None,
+                      lambda name, record: iter(())))
+    assert lines[0].names == ("a:security", "c")

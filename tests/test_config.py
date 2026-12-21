@@ -1,6 +1,7 @@
 from maintenance.config import load_config
 from maintenance.findings import Finding
 from maintenance.registry import REGISTRY, check
+from maintenance.runner import ROOT, CheckResult, ItemResult
 
 
 def config(tmp_path, text):
@@ -43,3 +44,22 @@ def test_defaults_without_config_lines(tmp_path):
 def test_finding_round_trip():
     f = Finding("a", "b", "info", "s", "m")
     assert Finding.from_dict(f.to_dict()) == f
+
+
+def test_the_code_checks_have_longer_default_limits(tmp_path):
+    c = config(tmp_path, "")
+    assert (c.timeout("code.secrets"), c.item_timeout("code.secrets")) == (1800, 300)
+    assert (c.timeout("code.dependencies"), c.item_timeout("code.dependencies")) == (1800, 300)
+    assert (c.timeout("code.llm_review"), c.item_timeout("code.llm_review")) == (3600, 300)
+
+
+def test_the_repository_config_of_both_code_checks_is_the_same():
+    c = load_config(ROOT / "config.yaml")
+    assert c.problems == []
+    secrets, review = c.settings("code.secrets"), c.settings("code.llm_review")
+    assert secrets["repositories"] == review["repositories"]
+    assert sorted(secrets["repositories"]["forks"]) == [
+        "ckanext-parquet", "episerve_doip_server", "epiworldjs", "matsim-episim"]
+    assert list(review["reviews"]) == ["security", "documentation"]
+    assert review["reviews"]["documentation"]["context"] == ["README.md", "CLAUDE.md"]
+    assert "*.key" in review["exclude"] and len(c.settings("code.dependencies")["flow_images"]) == 7
