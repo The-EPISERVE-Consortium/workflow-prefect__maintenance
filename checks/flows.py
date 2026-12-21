@@ -1,7 +1,7 @@
 """Failed and stuck runs of the other flows."""
 from datetime import datetime, timedelta, timezone
 
-from maintenance.findings import Examined, Finding
+from maintenance.findings import Examined, Finding, Tested
 from maintenance.prefect_runs import deployment_names, failures, pages, parse
 from maintenance.registry import check
 
@@ -24,8 +24,9 @@ def stuck_runs(ctx, settings, cursor):
         for run in pages(ctx.prefect, "/flow_runs/filter", {"sort": "ID_DESC", "flow_runs": {"state": state}}):
             seen += 1
             since = parse(since_of(run))
+            name = names.get(run["deployment_id"], "no deployment")
+            what = f"{run['state']['name']} since {since:%m-%d %H:%M} UTC"
             if since < limit:
-                yield Finding("flows", "stuck_runs", "warning",
-                              names.get(run["deployment_id"], "no deployment"),
-                              f"run {run['name']} {run['state']['name']} since {since:%m-%d %H:%M} UTC")
+                yield Finding("flows", "stuck_runs", "warning", name, f"run {run['name']} {what}")
+            yield Tested(f"{name} / {run['name']}", "warning" if since < limit else "ok", what)
     yield Examined(f"{seen} pending, running or late runs")

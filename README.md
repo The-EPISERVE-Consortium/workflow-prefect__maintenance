@@ -26,7 +26,8 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - Every check runs in its own process group with a time limit (default 120 s).
 - Failed backups are remembered once reported (`maintenance__seen__health__backups`), since Velero
   records no time of failure.
-- The artifact starts with a table: each check, what it examined and its findings by severity.
+- The artifact starts with a table (each check, what it examined, its findings by severity) and ends
+  with `Tested`: every item looked at, by category, with result and detail; problems first.
 - After a failed cursor read nothing is written in that run.
 - Everything released is sanitized with gitleaks and the flow's own secret values are masked. This
   lowers the risk; it is no guarantee. If sanitizing fails, the text is withheld.
@@ -39,7 +40,7 @@ Mail settings come from the Kubernetes secret `maintenance-mail` (`host`, `port`
 ## Add a check
 
 Write a function in `checks/<category>.py`; it yields `Finding`, `Incomplete` (it could not see
-everything) and, with `needs=("window",)`, a `Cursor`. Import a new module in `checks/__init__.py`,
+everything), one `Tested` per item it looks at, an `Examined` count and, with `needs=("window",)`, a `Cursor`. Import a new module in `checks/__init__.py`,
 add a test and its `config.yaml` lines.
 
 ```python

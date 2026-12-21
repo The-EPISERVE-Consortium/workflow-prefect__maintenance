@@ -1,7 +1,7 @@
 """Flow runs from the Prefect API."""
 from datetime import datetime
 
-from maintenance.findings import Cursor, Examined, Finding
+from maintenance.findings import Cursor, Examined, Finding, Tested
 
 PAGE = 200
 
@@ -56,5 +56,10 @@ def failures(ctx, cursor, category: str, wanted, info=()):
             message += ", succeeded since"
         message += f": {(last['state'].get('message') or '')[:500]}"
         yield Finding(category, "failed_runs", "info" if name in info else "warning", name, message)
+    failed = {name: len(runs) for (name, _), runs in groups.items()}
+    for name in sorted({n for n in names.values() if wanted(n)} | set(failed)):
+        count = failed.get(name, 0)
+        result = ("info" if name in info else "warning") if count else "ok"
+        yield Tested(name, result, f"{count} failed run(s)")
     yield Examined(f"{found} failed runs since {start:%m-%d %H:%M} UTC")
     yield Cursor({"watermark": end.isoformat()})

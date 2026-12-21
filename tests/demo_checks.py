@@ -72,3 +72,9 @@ def timeout_of_context(ctx, settings, cursor):
     from maintenance.findings import Examined
     yield finding("timeout", str(ctx.doip.timeout))
     yield Examined("1 thing")
+
+
+@check("demo", "listed")
+def listed(ctx, settings, cursor):
+    from maintenance.findings import Tested
+    yield Tested("item", "ok", "detail")

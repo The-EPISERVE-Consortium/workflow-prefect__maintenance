@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from maintenance.findings import Finding
+from maintenance.findings import Finding, Tested
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STDOUT = 8 * 1024 * 1024
@@ -28,6 +28,7 @@ class CheckResult:
     error_type: str | None = None
     cursor: dict | None = None
     examined: str | None = None
+    tested: list = field(default_factory=list)
 
 
 def _kill(proc, sig):
@@ -95,6 +96,8 @@ def _run(key: str, limit: float, request: dict) -> CheckResult:
             continue  # cut off by a kill
         if "finding" in message:
             result.findings.append(Finding.from_dict(message["finding"]))
+        elif "tested" in message:
+            result.tested.append(Tested(**message["tested"]))
         elif "cursor" in message:
             result.cursor = message["cursor"]
         elif "examined" in message:

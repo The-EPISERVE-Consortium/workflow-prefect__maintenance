@@ -58,6 +58,9 @@ class World:
             return [Finding(f.category, f.check, f.severity, "(withheld)", WITHHELD) for f in fs], True
         return list(fs), False
 
+    def tested(self, items):
+        return list(items)
+
     def send(self, message):
         if self.smtp_fails:
             raise OSError("smtp")

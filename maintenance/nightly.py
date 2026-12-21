@@ -73,11 +73,12 @@ def nightly(config, deps: Deps) -> None:
     results = deps.run(keys, config, deps.spec, cursors=cursors)
 
     findings, _ = deps.sanitizer.findings(config.problems)
-    withheld, rows = set(), []
+    withheld, rows, listed = set(), [], {}
     for key in keys:
         result = results[key]
         cleaned, hidden = deps.sanitizer.findings(result.findings + _failure(key, result, config))
         findings += cleaned
+        listed[key] = deps.sanitizer.tested(result.tested)
         if hidden:
             withheld.add(key)
             count = nights.get(key, 0) + 1
@@ -103,7 +104,7 @@ def nightly(config, deps: Deps) -> None:
             reported = False
             problems.append(f"mail not sent ({type(exc).__name__})")
     try:
-        deps.artifact(_artifact(findings, notes, rows, deps.now))
+        deps.artifact(_artifact(findings, notes, rows, listed, deps.now))
     except Exception as exc:
         problems.append(f"artifact not created ({type(exc).__name__})")
 
@@ -132,7 +133,29 @@ def _save(store, keys, results, nights, withheld) -> list:
     return problems
 
 
-def _artifact(findings, notes, rows, now) -> str:
+def _cell(text: str) -> str:
+    return " ".join(text.replace("|", "/").split())[:300]
+
+
+def _tested(listed: dict) -> list:
+    """Every item looked at, by category and check; what is not ok comes first."""
+    order = {result: n for n, result in enumerate((*SEVERITIES, "skipped", "ok"))}
+    out, category = ["", "## Tested"], None
+    for key in sorted(listed):
+        items = sorted(listed[key], key=lambda i: (order.get(i.result, 0), i.subject))
+        if REGISTRY[key].category != category:
+            category = REGISTRY[key].category
+            out += ["", f"### {category}"]
+        out += ["", f"#### {key} ({len(items)})", ""]
+        if not items:
+            out.append("nothing to test")
+            continue
+        out += ["| Item | Result | Detail |", "|---|---|---|"]
+        out += [f"| {_cell(i.subject)} | {i.result} | {_cell(i.detail)} |" for i in items]
+    return out
+
+
+def _artifact(findings, notes, rows, listed, now) -> str:
     out = [f"# Maintenance {now:%Y-%m-%d %H:%M} UTC", "",
            "| Check | Status | Examined | " + " | ".join(SEVERITIES) + " |",
            "|---" * (3 + len(SEVERITIES)) + "|"]
@@ -141,6 +164,7 @@ def _artifact(findings, notes, rows, now) -> str:
         out += ["```json", json.dumps([f.to_dict() for f in findings], indent=2), "```"]
     else:
         out.append("no findings")
+    out += _tested(listed)
     return "\n".join(out) + "\n"
 
 

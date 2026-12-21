@@ -7,10 +7,11 @@ import json
 import os
 import sys
 import traceback
+from dataclasses import asdict
 
 import checks  # noqa: F401  registers the checks
 from maintenance.context import Context, Unreachable
-from maintenance.findings import Cursor, Examined, Finding, Incomplete
+from maintenance.findings import Cursor, Examined, Finding, Incomplete, Tested
 from maintenance.registry import REGISTRY
 
 
@@ -28,6 +29,8 @@ def main(key: str) -> None:
         for item in REGISTRY[key].func(context, request["settings"], request["cursor"]):
             if isinstance(item, Cursor):
                 send(cursor=item.data)
+            elif isinstance(item, Tested):
+                send(tested=asdict(item))
             elif isinstance(item, Examined):
                 send(examined=item.what)
             elif isinstance(item, Incomplete):

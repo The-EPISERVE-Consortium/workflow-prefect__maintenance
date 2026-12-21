@@ -8,7 +8,7 @@ import requests
 
 from maintenance.context import Unreachable
 from maintenance.cron import cron_interval
-from maintenance.findings import Cursor, Examined, Finding, Incomplete
+from maintenance.findings import Cursor, Examined, Finding, Incomplete, Tested
 from maintenance.registry import check
 
 VELERO = "/apis/velero.io/v1/namespaces/velero"
@@ -40,23 +40,27 @@ def backups(ctx, settings, cursor):
     now = datetime.now(timezone.utc)
     reported = set()
     for name in settings.get("schedules", []):
+        problems, detail = [], ""
         if name not in schedules:
-            yield warn(name, "backup schedule is missing")
-            continue
-        spec = schedules[name]["spec"]
-        if spec.get("paused"):
-            yield warn(name, "backup schedule is paused")
-            continue
-        own = sorted((b for b in every
-                      if b["metadata"].get("labels", {}).get("velero.io/schedule-name") == name), key=_time)
-        if own and own[-1].get("status", {}).get("phase") in FAILED:
-            reported.add(own[-1]["metadata"]["name"])
-            yield warn(name, f"newest {_outcome(own[-1])}")
-        done = [b for b in own if b.get("status", {}).get("phase") == "Completed"]
-        if not done:
-            yield warn(name, "no completed backup")
-        elif now - _time(done[-1]) > cron_interval(spec["schedule"]) + LATE:
-            yield warn(name, f"last completed backup is from {_time(done[-1]):%Y-%m-%d %H:%M} UTC")
+            problems.append("backup schedule is missing")
+        elif schedules[name]["spec"].get("paused"):
+            problems.append("backup schedule is paused")
+        else:
+            own = sorted((b for b in every
+                          if b["metadata"].get("labels", {}).get("velero.io/schedule-name") == name), key=_time)
+            if own and own[-1].get("status", {}).get("phase") in FAILED:
+                reported.add(own[-1]["metadata"]["name"])
+                problems.append(f"newest {_outcome(own[-1])}")
+            done = [b for b in own if b.get("status", {}).get("phase") == "Completed"]
+            if not done:
+                problems.append("no completed backup")
+            else:
+                detail = f"last completed {_time(done[-1]):%Y-%m-%d %H:%M} UTC, {len(own)} backups kept"
+                if now - _time(done[-1]) > cron_interval(schedules[name]["spec"]["schedule"]) + LATE:
+                    problems.append(f"last completed backup is from {_time(done[-1]):%Y-%m-%d %H:%M} UTC")
+        for problem in problems:
+            yield warn(name, problem)
+        yield Tested(name, "warning" if problems else "ok", "; ".join(problems) or detail)
 
     # Velero records no time of failure, so failed backups are remembered, not judged by a window.
     seen = (cursor or {}).get("seen")
@@ -70,6 +74,7 @@ def backups(ctx, settings, cursor):
         new = mark not in seen if seen is not None else _time(backup) > now - FIRST
         if new and name not in reported:
             yield warn(name, _outcome(backup))
+        yield Tested(name, "warning" if new else "ok", _outcome(backup) + ("" if new else " (reported before)"))
     yield Examined(f"{len(settings.get('schedules', []))} schedules, {len(every)} backups")
     yield Cursor({"seen": failed[-REMEMBERED:]})
 
@@ -100,17 +105,24 @@ def certificates(ctx, settings, cursor):
         status = item.get("status", {})
         ready = any(c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", []))
         expires = status.get("notAfter")
+        problem = None
         if expires and datetime.fromisoformat(expires) < soon:
-            yield warn(name, f"expires {expires[:10]}")
+            problem = f"expires {expires[:10]}"
         elif not ready:
-            yield warn(name, "certificate is not Ready")
+            problem = "certificate is not Ready"
+        if problem:
+            yield warn(name, problem)
+        yield Tested(name, "warning" if problem else "ok",
+                     problem or (f"expires {expires[:10]}" if expires else "Ready"))
     for entry in settings.get("hosts", []):
         host, port = entry.rsplit(":", 1)
         try:
             expires = tls_expiry(host, int(port), settings.get("item_timeout_seconds", 30))
         except (OSError, ValueError, KeyError) as exc:
             yield warn(entry, f"TLS check failed ({type(exc).__name__})")
+            yield Tested(entry, "warning", "TLS check failed")
             continue
         if expires < soon:
             yield warn(entry, f"expires {expires:%Y-%m-%d}")
+        yield Tested(entry, "warning" if expires < soon else "ok", f"expires {expires:%Y-%m-%d}")
     yield Examined(f"{len(found)} certificates, {len(settings.get('hosts', []))} hosts")

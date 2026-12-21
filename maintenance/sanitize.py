@@ -51,6 +51,24 @@ class Sanitizer:
     def clean(self, text: str) -> str:
         return self.clean_all([text])[0]
 
+    def tested(self, items: list) -> list:
+        """The listed items, cleaned; one that cannot be cleaned keeps only its result."""
+        def cleaned(batch):
+            texts = self.clean_all([t for i in batch for t in (i.subject, i.detail)])
+            return [replace(i, subject=texts[2 * n], detail=texts[2 * n + 1]) for n, i in enumerate(batch)]
+
+        try:
+            return cleaned(items) if items else []
+        except SanitizeError:
+            pass
+        out = []
+        for item in items:
+            try:
+                out += cleaned([item])
+            except SanitizeError:
+                out.append(replace(item, subject="(withheld)", detail=WITHHELD))
+        return out
+
     def findings(self, findings: list) -> tuple:
         """Returns (cleaned findings, withheld). One call for all; if that fails, one per finding,
         so that only the findings that cannot be cleaned are withheld."""

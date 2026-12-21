@@ -36,3 +36,11 @@ class Incomplete:
 class Examined:
     """How much a check looked at: counts only, for the report's summary."""
     what: str
+
+
+@dataclass(frozen=True)
+class Tested:
+    """One item a check looked at; result is ok, skipped or the severity of what was found."""
+    subject: str
+    result: str = "ok"
+    detail: str = ""
