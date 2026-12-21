@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from dataclasses import replace
 import subprocess
 import tempfile
 import time
@@ -22,7 +23,7 @@ SCREEN_TIMEOUT = 60
 REASON = 500
 NAMESPACES = ["default", "ckan", "openproject"]
 JAVA = ("Java libraries", "not checked (no Java database): Solr, ZooKeeper, Metabase")
-LISTED = 10
+DETAILS = 1000  # vulnerabilities of one image that go into findings.json
 # without the Java database a Java archive would stop the scan, so archives are skipped
 SCAN_FLAGS = ["--skip-db-update", "--skip-java-db-update", "--skip-files", "**/*.jar,**/*.war,**/*.ear,**/*.par",
               "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--ignore-unfixed", "--platform", "linux/amd64",
@@ -327,12 +328,14 @@ def _short(image: str) -> str:
 
 
 def _vulnerabilities(report: dict, ignored: list) -> list:
-    """(severity, id, package, installed, fixed), critical first, each once."""
+    """What Trivy found, critical first, each once: severity, id, package, installed, fixed, target and
+    the advisory."""
     found = {(v["Severity"], v["VulnerabilityID"], v["PkgName"], v.get("InstalledVersion", ""),
-              v.get("FixedVersion", ""))
+              v.get("FixedVersion", ""), result.get("Target", ""), v.get("PrimaryURL", ""))
              for result in report.get("Results", []) for v in result.get("Vulnerabilities") or []
              if v["VulnerabilityID"] not in ignored}
-    return sorted(found, key=lambda v: (v[0] != "CRITICAL", v[1], v[2]))
+    return [dict(zip(("severity", "id", "package", "installed", "fixed", "target", "advisory"), v))
+            for v in sorted(found, key=lambda v: (v[0] != "CRITICAL", v[1], v[2], v[5]))]
 
 
 @check("code", "dependencies", needs=("items",))
@@ -380,12 +383,14 @@ def dependencies(ctx, settings, cursor):
             if not found:
                 yield Tested(_short(image))
                 return
-            critical = sum(v[0] == "CRITICAL" for v in found)
+            critical = sum(v["severity"] == "CRITICAL" for v in found)
             severity = "critical" if critical else "warning"
-            listed = ", ".join(f"{v[1]} ({v[2]} {v[3]} → {v[4]})" for v in found[:LISTED])
-            more = f" and {len(found) - LISTED} more" if len(found) > LISTED else ""
-            message = f"{critical} critical, {len(found) - critical} high with a fix: {listed}{more}"
-            yield note(severity, _short(image), message)
+            omitted = max(len(found) - DETAILS, 0)
+            details = found[:DETAILS] + ([{"id": "…", "omitted": omitted}] if omitted else [])
+            more = f", {omitted} not listed" if omitted else ""
+            message = (f"{critical} critical, {len(found) - critical} high with a fix; "
+                       f"every vulnerability is in findings.json{more}")
+            yield replace(note(severity, _short(image), message), details=details)
             yield Tested(_short(image), severity, f"{critical} critical, {len(found) - critical} high")
 
         yield from loop(images, cursor, _stop_at(ctx, limit + 150), note, check_item)  # scan and clean

@@ -1,5 +1,5 @@
 """What a check can yield."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 SEVERITIES = ("critical", "warning", "info")
 
@@ -11,9 +11,13 @@ class Finding:
     severity: str
     subject: str
     message: str
+    details: list = field(default_factory=list, compare=False)  # for findings.json only, not for the mail
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not data["details"]:
+            del data["details"]
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Finding":

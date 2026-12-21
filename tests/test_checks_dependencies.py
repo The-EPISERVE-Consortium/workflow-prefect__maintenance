@@ -76,9 +76,9 @@ def test_one_finding_per_image_with_a_fixable_vulnerability(tmp_path, monkeypatc
     world = World(tmp_path, monkeypatch, [pod("p", A, B)])
     found = [n for n in notes(world.run()) if n[0] != "info"]
     assert found == [("critical", f"docker.io/x/app@sha256:{DIGEST_A[:12]}",
-                      "1 critical, 1 high with a fix: CVE-1 (openssl 1.0 → 1.1), CVE-2 (zlib 1.0 → 1.1)")]
+                      "1 critical, 1 high with a fix; every vulnerability is in findings.json")]
     (only,) = [n for n in notes(world.run(ignore=["CVE-1"])) if n[0] != "info"]
-    assert only[0] == "warning" and "CVE-1 (" not in only[2]
+    assert only[0] == "warning" and only[2].startswith("0 critical, 1 high")
 
 
 def test_one_cache_for_database_and_scans_cleaned_after_each_image(tmp_path, monkeypatch):

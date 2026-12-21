@@ -87,10 +87,14 @@ class Sanitizer:
             try:
                 cleaned += self._cleaned([f])
             except SanitizeError:
-                cleaned.append(replace(f, subject="(withheld)", message=WITHHELD))
+                cleaned.append(replace(f, subject="(withheld)", message=WITHHELD, details=[]))
                 withheld = True
         return cleaned, withheld
 
     def _cleaned(self, findings: list) -> list:
-        texts = self.clean_all([t for f in findings for t in (f.subject, f.message)])
-        return [replace(f, subject=texts[2 * i], message=texts[2 * i + 1]) for i, f in enumerate(findings)]
+        texts = self.clean_all([t for f in findings for t in (f.subject, f.message, json.dumps(f.details))])
+        try:
+            return [replace(f, subject=texts[3 * i], message=texts[3 * i + 1], details=json.loads(texts[3 * i + 2]))
+                    for i, f in enumerate(findings)]
+        except ValueError:  # a mask cut the JSON
+            raise SanitizeError("details could not be cleaned") from None

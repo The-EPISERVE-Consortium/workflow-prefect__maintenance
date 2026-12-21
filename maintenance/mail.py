@@ -47,6 +47,7 @@ def _body(findings: list, notes: list) -> str:
         out += [f"- {f.severity} {f.subject} {' '.join(f.message.split())}"[:LINE] for f in shown]
         if len(group) > len(shown):
             out.append(f"  and {len(group) - len(shown)} more, see findings.json")
+    out += ["", "findings.json has the details of every finding."]
     return "\n".join(out).strip() + "\n"
 
 

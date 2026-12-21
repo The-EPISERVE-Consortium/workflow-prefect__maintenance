@@ -35,6 +35,9 @@ Settings, exceptions and thresholds are in `config.yaml`.
   any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
 - A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
+- The mail is an overview (for an image: the counts); `findings.json`, attached to it, has every
+  finding with its details (for an image each vulnerability: id, severity, package, installed and fixed
+  version, target, advisory link; at most 1000 per image).
 - `dependencies` reports every night what is there, also what it reported before; accepted
   vulnerability IDs go to `ignore`. Java libraries are not checked. The vulnerability database takes
   about 2 GB of the pod's disk.
