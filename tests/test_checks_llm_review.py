@@ -212,3 +212,62 @@ def test_the_reasoning_effort_setting_reaches_the_model_call(tmp_path, monkeypat
     assert world.effort is None
     world.run(settings={**SETTINGS, "reasoning_effort": "none"})
     assert world.effort == "none"
+
+
+class Thinking:
+    """A model that runs out of tokens while it thinks, unless thinking is off."""
+
+    def __init__(self, world, monkeypatch, cut_off_always=False):
+        self.efforts = []
+        real = world.ask
+
+        def ask(url, key, model, messages, timeout, max_tokens, effort=None):
+            self.efforts.append(effort)
+            if effort != "none" or cut_off_always:
+                raise llm.CutOff("model answer cut off at the token limit")
+            return real(url, key, model, messages, timeout, max_tokens, effort)
+
+        monkeypatch.setattr(llm, "ask", ask)
+
+
+def test_an_answer_cut_off_while_thinking_is_asked_again_without_thinking(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    world.answers = {"a.py": [finding("a.py", 1)]}
+    model = Thinking(world, monkeypatch)
+    items = world.run()
+    assert model.efforts == [None, "none"]
+    (found,) = reviews(items)
+    assert found.message.startswith('worth a look: reviewed without thinking: model says "open door"')
+    assert found.details == [{"without_thinking": True}]
+    (note,) = [i for i in items if isinstance(i, Finding) and i.check == "review_problems"]
+    assert note.severity == "info" and note.subject == ITEM
+    assert note.message.startswith("reviewed without thinking, the answer with thinking was cut off: repo@")
+    assert note.message.endswith("a.py") and note.details == [{"without_thinking": True}]
+    assert ItemDone(ITEM, True) in items and not [i for i in items if isinstance(i, UnitFailed)]
+
+
+def test_a_review_without_thinking_that_finds_nothing_is_still_noted(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    Thinking(world, monkeypatch)
+    items = world.run()
+    assert not reviews(items)
+    assert [i.message[:34] for i in items if isinstance(i, Finding)] == ["reviewed without thinking, the ans"]
+
+
+def test_a_unit_that_is_cut_off_without_thinking_too_fails_as_before(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    model = Thinking(world, monkeypatch, cut_off_always=True)
+    items = world.run()
+    assert model.efforts == [None, "none"]
+    assert [i for i in items if isinstance(i, UnitFailed)] and ItemDone(ITEM, False) in items
+
+
+def test_no_second_try_when_thinking_is_off_already(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    model = Thinking(world, monkeypatch, cut_off_always=True)
+    world.run(settings={**SETTINGS, "reasoning_effort": "none"})
+    assert model.efforts == ["none"]

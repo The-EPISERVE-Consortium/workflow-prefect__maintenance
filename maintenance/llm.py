@@ -39,6 +39,10 @@ def prompt(question: str, diff_files: list, context: list) -> list:
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(blocks)}]
 
 
+class CutOff(UnitError):
+    """The model used up its tokens, mostly thinking, before it answered."""
+
+
 def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens: int = MAX_TOKENS,
         effort: str | None = None) -> str:
     try:
@@ -49,7 +53,7 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
         reply.raise_for_status()
         choice = reply.json()["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise UnitError("model answer cut off at the token limit")
+            raise CutOff("model answer cut off at the token limit")
         content = choice["message"]["content"]
         if not isinstance(content, str) or not content:
             raise ValueError("empty")

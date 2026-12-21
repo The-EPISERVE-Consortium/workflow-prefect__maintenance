@@ -215,16 +215,30 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
         else:
             context[file] = text
     messages = llm.prompt(review["question"], [(path, diff)], list(context.items()))
-    answer = llm.ask(settings["url"], key, settings["model"], messages,
-                     settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
-                     settings.get("max_tokens", llm.MAX_TOKENS), settings.get("reasoning_effort"))
+    def ask(effort):
+        return llm.ask(settings["url"], key, settings["model"], messages,
+                       settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
+                       settings.get("max_tokens", llm.MAX_TOKENS), effort)
+
+    effort, without = settings.get("reasoning_effort"), []
+    try:
+        answer = ask(effort)
+    except llm.CutOff:
+        if effort == "none":
+            raise
+        answer = ask("none")  # a review that thought less is better than none
+        without = [{"without_thinking": True}]
+        yield replace(note("info", f"{repository}:{name}",
+                           f"reviewed without thinking, the answer with thinking was cut off: {where}"),
+                      details=without)
     found, dropped = llm.validate(llm.parse_answer(answer), {path: hunks}, context)
     for entry in found:
         reason = _quoted(entry["reason"])
         line = entry["line"] if entry["side"] == "file" else f"{entry['side']}{entry['line']}"
         severity, prefix = ("info", "") if entry["severity"] == "low" else ("warning", "worth a look: ")
+        said = f"reviewed without thinking: model says" if without else "model says"
         yield Finding("code", f"llm_review.{name}", severity,
-                      f"{repository}@{commit[:7]} {entry['file']}:{line}", f'{prefix}model says "{reason}"')
+                      f"{repository}@{commit[:7]} {entry['file']}:{line}", f'{prefix}{said} "{reason}"', without)
     if dropped:
         yield note("info", f"{repository}:{name}",
                    f"{dropped} findings dropped (line not in the change): {where}")
