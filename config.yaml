@@ -21,3 +21,5 @@ health:
     warn_days: 14
     ignore_namespaces: ["kube-*"]   # cluster tools, not our own services
     hosts: ["episerve.zib.de:443", "lake-episerve.zib.de:443"]
+  github_token:
+    warn_days: 14                  # the cluster's GITHUB_TOKEN; GitHub reports its expiry date

@@ -130,3 +130,67 @@ def test_certificates_of_ignored_namespaces_are_left_out():
     items = list(health.certificates(ctx, {"ignore_namespaces": ["kube-*"]}, None))
     assert [i.subject for i in items if hasattr(i, "subject")] == ["ns/a", "ns/a"]
     assert items[-1].what == "1 certificates, 0 hosts"
+
+
+def reply(status=200, expires="2027-01-14 23:00:00 UTC"):
+    return SimpleNamespace(status_code=status, headers={"github-authentication-token-expiration": expires} if expires else {})
+
+
+@pytest.mark.parametrize("header, expected", [
+    ("2027-01-14 23:00:00 UTC", datetime(2027, 1, 14, 23, tzinfo=timezone.utc)),
+    ("2027-01-15 00:00:00 +0100", datetime(2027, 1, 14, 23, tzinfo=timezone.utc)),
+    (None, None)])
+def test_token_expiry_reads_the_github_header(monkeypatch, header, expected):
+    monkeypatch.setattr(health.requests, "get", lambda url, headers, timeout: reply(expires=header))
+    assert health.token_expiry("t", 30) == expected
+
+
+def test_token_expiry_of_a_rejected_token(monkeypatch):
+    monkeypatch.setattr(health.requests, "get", lambda url, headers, timeout: reply(401, None))
+    with pytest.raises(PermissionError):
+        health.token_expiry("t", 30)
+
+
+def token_check(monkeypatch, expiry, env={"GITHUB_TOKEN": "secret-value"}):
+    def fake(token, timeout):
+        assert token == "secret-value"
+        if isinstance(expiry, Exception):
+            raise expiry
+        return expiry
+    monkeypatch.setattr(health, "token_expiry", fake)
+    monkeypatch.setattr(health.os, "environ", env)
+    items = list(health.github_token(None, {"warn_days": 14}, None))
+    found = [(f.severity, f.message) for f in items if isinstance(f, Finding)]
+    tested = [(t.result, t.detail) for t in items if type(t).__name__ == "Tested"]
+    return found, tested, [i for i in items if isinstance(i, Incomplete)]
+
+
+def test_token_expiring_soon_is_a_warning(monkeypatch):
+    found, tested, _ = token_check(monkeypatch, NOW + timedelta(days=10))
+    assert found == [("warning", f"expires {NOW + timedelta(days=10):%Y-%m-%d}, renew it in GitHub")]
+    assert tested[0][0] == "warning"
+
+
+def test_token_with_time_left_is_ok(monkeypatch):
+    found, tested, _ = token_check(monkeypatch, NOW + timedelta(days=24))
+    assert found == [] and tested == [("ok", f"expires {NOW + timedelta(days=24):%Y-%m-%d}")]
+
+
+def test_token_without_expiry_is_ok(monkeypatch):
+    found, tested, _ = token_check(monkeypatch, None)
+    assert found == [] and tested == [("ok", "no expiry date")]
+
+
+def test_rejected_token_is_critical(monkeypatch):
+    found, _, _ = token_check(monkeypatch, PermissionError())
+    assert found == [("critical", "GitHub rejects the token (expired or revoked)")]
+
+
+def test_missing_token_is_a_warning(monkeypatch):
+    found, _, _ = token_check(monkeypatch, None, env={})
+    assert found == [("warning", "GITHUB_TOKEN is not set in the flow run")]
+
+
+def test_github_not_reachable_leaves_the_check_incomplete(monkeypatch):
+    found, _, incomplete = token_check(monkeypatch, requests.ConnectionError("down"))
+    assert found == [("warning", "GitHub not reachable (ConnectionError)")] and len(incomplete) == 1

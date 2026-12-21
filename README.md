@@ -15,6 +15,7 @@ artifact `maintenance-findings` and the mail.
 | `flows.stuck_runs` | runs Pending or Running for over 6 h, or Late by over 6 h |
 | `health.backups` | a Velero schedule missing, paused, overdue or failed |
 | `health.certificates` | a certificate expiring within 14 days or not Ready (not those in `kube-*` namespaces) |
+| `health.github_token` | the cluster's `GITHUB_TOKEN` expiring within 14 days (warning), rejected by GitHub (critical) or not set |
 
 Settings, exceptions and thresholds are in `config.yaml`.
 

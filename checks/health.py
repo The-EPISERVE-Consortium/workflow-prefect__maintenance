@@ -1,4 +1,5 @@
-"""Backups and certificates."""
+"""Backups, certificates and the GitHub token."""
+import os
 import socket
 import ssl
 from datetime import datetime, timedelta, timezone
@@ -129,3 +130,49 @@ def certificates(ctx, settings, cursor):
             yield warn(entry, f"expires {expires:%Y-%m-%d}")
         yield Tested(entry, "warning" if expires < soon else "ok", f"expires {expires:%Y-%m-%d}")
     yield Examined(f"{len(found)} certificates, {len(settings.get('hosts', []))} hosts")
+
+
+def token_expiry(token: str, timeout: int = 30) -> datetime | None:
+    """When GitHub says the token expires; None for a token without expiry date."""
+    reply = requests.get("https://api.github.com/user", timeout=timeout,
+                         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    if reply.status_code == 401:
+        raise PermissionError("token rejected")
+    header = reply.headers.get("github-authentication-token-expiration")
+    if not header:
+        return None
+    return datetime.strptime(header.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z").astimezone(timezone.utc)
+
+
+@check("health", "github_token")
+def github_token(ctx, settings, cursor):
+    """The cluster's GitHub token (flow runs, agents) stops everything that clones or pushes when it expires."""
+    name = settings.get("env", "GITHUB_TOKEN")
+
+    def finding(severity, message):
+        return Finding("health", "github_token", severity, name, message)
+
+    token = os.environ.get(name)
+    if not token:
+        yield finding("warning", f"{name} is not set in the flow run")
+        yield Tested(name, "warning", "not set")
+        return
+    yield Examined("1 token")
+    try:
+        expires = token_expiry(token, settings.get("item_timeout_seconds", 30))
+    except PermissionError:
+        yield finding("critical", "GitHub rejects the token (expired or revoked)")
+        yield Tested(name, "critical", "rejected by GitHub")
+        return
+    except requests.RequestException as exc:
+        yield finding("warning", f"GitHub not reachable ({type(exc).__name__})")
+        yield Tested(name, "warning", "not checked")
+        yield Incomplete("GitHub not reachable")
+        return
+    if expires is None:
+        yield Tested(name, "ok", "no expiry date")
+        return
+    soon = expires < datetime.now(timezone.utc) + timedelta(days=settings.get("warn_days", 14))
+    if soon:
+        yield finding("warning", f"expires {expires:%Y-%m-%d}, renew it in GitHub")
+    yield Tested(name, "warning" if soon else "ok", f"expires {expires:%Y-%m-%d}")
