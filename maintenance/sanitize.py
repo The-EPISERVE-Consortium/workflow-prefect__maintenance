@@ -40,7 +40,7 @@ class Sanitizer:
         found = self._found("\n\n".join(texts))
         if not all(any(s in text for text in texts) for s in found):
             raise SanitizeError("a reported secret spans several texts")
-        masks = sorted(found, key=len, reverse=True) + sorted(self.secrets, key=len, reverse=True)
+        masks = sorted(found + self.secrets, key=len, reverse=True)
         cleaned = []
         for text in texts:
             for secret in masks:
@@ -52,12 +52,23 @@ class Sanitizer:
         return self.clean_all([text])[0]
 
     def findings(self, findings: list) -> tuple:
-        """Returns (cleaned findings, withheld)."""
+        """Returns (cleaned findings, withheld). One call for all; if that fails, one per finding,
+        so that only the findings that cannot be cleaned are withheld."""
         if not findings:
             return [], False
         try:
-            texts = self.clean_all([t for f in findings for t in (f.subject, f.message)])
+            return self._cleaned(findings), False
         except SanitizeError:
-            return [replace(f, subject="(withheld)", message=WITHHELD) for f in findings], True
-        return [replace(f, subject=texts[2 * i], message=texts[2 * i + 1])
-                for i, f in enumerate(findings)], False
+            pass
+        cleaned, withheld = [], False
+        for f in findings:
+            try:
+                cleaned += self._cleaned([f])
+            except SanitizeError:
+                cleaned.append(replace(f, subject="(withheld)", message=WITHHELD))
+                withheld = True
+        return cleaned, withheld
+
+    def _cleaned(self, findings: list) -> list:
+        texts = self.clean_all([t for f in findings for t in (f.subject, f.message)])
+        return [replace(f, subject=texts[2 * i], message=texts[2 * i + 1]) for i, f in enumerate(findings)]

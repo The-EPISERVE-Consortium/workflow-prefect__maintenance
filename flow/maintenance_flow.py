@@ -29,9 +29,18 @@ def own_secrets(env) -> list:
     return [value for name, value in env.items() if SECRET_NAME.search(name) and len(value) >= 6]
 
 
+def log_to_stdout() -> None:
+    """To the pod log only. Prefect already configures the root logger, at WARNING."""
+    log = logging.getLogger("maintenance")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    if not log.handlers:
+        log.addHandler(logging.StreamHandler(sys.stdout))
+
+
 @flow(name="maintenance", timeout_seconds=7200, log_prints=False)
 def maintenance(config_path: str = "config.yaml", test_mail: bool = False, debug: bool = False):
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    log_to_stdout()
     now = datetime.now(timezone.utc)
     spec = context_spec(os.environ)
     try:

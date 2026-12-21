@@ -190,3 +190,15 @@ def test_own_secrets_are_the_secretly_named_variables():
     from flow.maintenance_flow import own_secrets
     env = {"LAKEFS_SECRET_KEY": "abcdefgh", "HOME": "/root-home", "SHORT_TOKEN": "a"}
     assert own_secrets(env) == ["abcdefgh"]
+
+
+def test_log_lines_reach_stdout_under_prefects_logging():
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = ("from prefect.logging.configuration import setup_logging; setup_logging()\n"
+            "import logging\nfrom flow.maintenance_flow import log_to_stdout\n"
+            "log_to_stdout(); log_to_stdout(); logging.getLogger('maintenance').info('counted line')")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parents[1]).stdout
+    assert out.count("counted line") == 1

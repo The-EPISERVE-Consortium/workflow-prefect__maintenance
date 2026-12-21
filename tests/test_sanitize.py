@@ -1,3 +1,4 @@
+import base64
 import os
 import secrets
 import shutil
@@ -65,3 +66,21 @@ def test_failing_gitleaks_withholds_the_findings(tmp_path, body):
     assert cleaned == [Finding("c", "k", "warning", "(withheld)", "output withheld: sanitizing failed")]
     with pytest.raises(SanitizeError):
         sanitizer.clean("text")
+
+
+@real
+def test_one_unmaskable_finding_does_not_withhold_the_others():
+    hidden = base64.b64encode(f'token = "{token()}"'.encode()).decode()  # gitleaks decodes it
+    fs = [Finding("c", "k", "warning", "a", "connection refused"),
+          Finding("c", "k", "warning", "b", f"payload {hidden}")]
+    cleaned, withheld = Sanitizer([]).findings(fs)
+    assert withheld
+    assert cleaned[0] == fs[0]
+    assert (cleaned[1].subject, cleaned[1].message) == ("(withheld)", "output withheld: sanitizing failed")
+
+
+@real
+def test_a_known_secret_around_a_found_one_is_masked_whole():
+    t = token()
+    webhook = f'https://hooks.example/x?token="{t}"&id=prefix-and-suffix'
+    assert Sanitizer([webhook]).clean(f"url {webhook}") == "url ***"
