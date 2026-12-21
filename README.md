@@ -29,7 +29,10 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - `secrets` and `llm_review` go along the first-parent commits of the default branch from a checkpoint.
   A first run sets the checkpoint to the head and reviews nothing; a run takes at most 50 commits per
   repository. A step too large for one night continues the next one.
-- A unit (a commit to scan, one model call) that fails on 3 nights is reported as not checked and passed.
+- A unit (a commit to scan, one model call, listing the units of a step) that fails on 3 nights is reported
+  as not checked and passed.
+- A checkpoint is given up only when the server says it no longer has the commit; a fetch that fails for
+  any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
 - A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
 - `dependencies` reports every night what is there, also what it reported before; accepted

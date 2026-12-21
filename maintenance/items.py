@@ -9,6 +9,7 @@ from maintenance.cursors import item_mark
 from maintenance.findings import ItemDone, Items, ItemStart
 
 STALE_DAYS = 7
+PARTIAL = "partial"  # an item looked at, but not all of it
 DAY = 86400
 
 
@@ -36,7 +37,10 @@ def loop(names: list, cursor: dict, deadline: float, finding, check_item):
         except ItemError as exc:
             yield ItemDone(name, False, str(exc))
             continue
-        yield ItemDone(name, ok is not False)
+        if ok == PARTIAL:
+            yield ItemDone(name, False, "partly checked")
+        else:
+            yield ItemDone(name, ok is not False)
 
 
 def _empty(item: str) -> dict:
@@ -69,7 +73,8 @@ def _ahead(unit: dict, state: dict | None) -> bool:
     if state["step"] is None:  # between steps: the unit is in a step not yet started
         return True
     same = all(state[key] == unit[key] for key in ("step", "upstream", "fingerprint"))
-    return same and state["position"] <= unit["position"]
+    # listing a step's units comes before every position and is repeated every night
+    return same and (unit["position"] < 0 or state["position"] <= unit["position"])
 
 
 def saved(record: dict | None, item: str, result, now: int, reported: bool, withheld: bool) -> dict:

@@ -13,7 +13,7 @@ from maintenance.diffs import (MAX_CHUNK_CHARS, MAX_FILE_BYTES, excluded, finger
 from maintenance.findings import SEVERITIES, Examined, Finding, Tested
 from maintenance.git import Git, GitError, token_env
 from maintenance.github import repositories
-from maintenance.items import ItemError, loop
+from maintenance.items import PARTIAL, ItemError, loop
 from maintenance.registry import check
 from maintenance.steps import Budget, Unit, UnitError, walk
 
@@ -43,7 +43,7 @@ def _listed(item: str, lines, done):
             try:
                 line = next(lines)
             except StopIteration as end:
-                yield Tested(item, worst, done())
+                yield Tested(item, worst, done() + (", partly checked" if end.value == PARTIAL else ""))
                 return end.value
             if isinstance(line, Finding) and line.severity != "info":
                 worst = min(worst, line.severity, key=(*SEVERITIES, "ok").index)

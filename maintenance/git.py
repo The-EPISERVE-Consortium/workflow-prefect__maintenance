@@ -9,6 +9,7 @@ import subprocess
 import time
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+GONE = b"upload-pack: not our ref"  # the server's answer for a commit it does not have
 FILTER = "--filter=blob:none"
 
 
@@ -71,17 +72,23 @@ class Git:
         return done.stdout.decode().strip() or None
 
     def exists(self, sha: str) -> bool:
-        """Also true for a commit that left the branch, as long as the server still has it."""
+        """Also true for a commit that left the branch, as long as the server still has it.
+        False only when the server says it does not have it; any other failure raises."""
         have = ("cat-file", "-e", f"{sha}^{{commit}}")
         if self._done(*have, env={"GIT_NO_LAZY_FETCH": "1"}).returncode == 0:
             return True
-        return self._done("fetch", FILTER, "--quiet", "origin", sha).returncode == 0
+        done = self._done("fetch", FILTER, "--quiet", "origin", sha, env={"LC_ALL": "C"})
+        if done.returncode and GONE not in done.stderr:  # no answer: nothing is known
+            raise GitError(f"git fetch failed ({done.returncode})")
+        return done.returncode == 0
 
     def is_ancestor(self, older: str, newer: str) -> bool:
         return self._ok("merge-base", "--is-ancestor", older, newer)
 
     def merge_base(self, a: str, b: str) -> str | None:
         done = self._done("merge-base", a, b)
+        if done.returncode > 1:
+            raise GitError(f"git merge-base failed ({done.returncode})")
         return done.stdout.decode().strip() or None
 
     def on_first_parent(self, sha: str, head: str) -> bool:

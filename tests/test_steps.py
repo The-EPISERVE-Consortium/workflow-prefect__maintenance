@@ -67,9 +67,11 @@ def test_units_are_announced_done_and_saved_one_by_one(tmp_path):
     world = Walk(tmp_path)
     step = world.shas[0]
     items = world.run(world.at(world.start))
-    assert [type(i).__name__ for i in items] == ["Progress"] + ["UnitStart", "Finding", "Progress"] * 3 + ["Progress"]
-    assert items[1] == UnitStart("repo", world.identity(step, 0))
-    assert [s["position"] for s in states(items)] == [0, 1, 2, 3, 0]
+    listing = ["Progress", "UnitStart", "Progress"]  # the step, then the list of its units
+    assert [type(i).__name__ for i in items] == listing + ["UnitStart", "Finding", "Progress"] * 3 + ["Progress"]
+    assert items[1] == UnitStart("repo", world.identity(step, -1)) and items[3] == UnitStart(
+        "repo", world.identity(step, 0))
+    assert [s["position"] for s in states(items)] == [0, 0, 1, 2, 3, 0]
     assert states(items)[-1] == world.at(step)
 
 
