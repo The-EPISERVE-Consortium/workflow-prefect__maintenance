@@ -35,7 +35,7 @@ Settings, exceptions and thresholds are in `config.yaml`.
   any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
 - A model answer has at most `max_tokens` (16 000, counting the model's thinking) and a call `model_timeout_seconds`
-  (300). A unit whose answer is cut off is retried and, after 3 nights, passed and reported.
+  (300); `reasoning_effort: none` switches the model's thinking off (faster, but it finds less). A unit whose answer is cut off is retried and, after 3 nights, passed and reported.
 - A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
 - The mail is an overview (for an image: the counts); `findings.json`, attached to it, has every
   finding with its details (for an image each vulnerability: id, severity, package, installed and fixed

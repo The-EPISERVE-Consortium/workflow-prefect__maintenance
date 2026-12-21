@@ -217,7 +217,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
     messages = llm.prompt(review["question"], [(path, diff)], list(context.items()))
     answer = llm.ask(settings["url"], key, settings["model"], messages,
                      settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
-                     settings.get("max_tokens", llm.MAX_TOKENS))
+                     settings.get("max_tokens", llm.MAX_TOKENS), settings.get("reasoning_effort"))
     found, dropped = llm.validate(llm.parse_answer(answer), {path: hunks}, context)
     for entry in found:
         reason = _quoted(entry["reason"])

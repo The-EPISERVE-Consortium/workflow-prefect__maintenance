@@ -99,3 +99,11 @@ def test_screening_that_cannot_run_is_a_unit_error(monkeypatch):
     monkeypatch.setenv("PATH", "")
     with pytest.raises(UnitError):
         screen("x", 30)
+
+
+def test_reasoning_effort_is_sent_only_when_set(monkeypatch):
+    calls = []
+    monkeypatch.setattr(requests, "post", lambda url, **kwargs: calls.append(kwargs["json"]) or Reply())
+    ask("http://m", "sk-key", "m", [], 30)
+    ask("http://m", "sk-key", "m", [], 30, 100, "none")
+    assert "reasoning_effort" not in calls[0] and calls[1]["reasoning_effort"] == "none"

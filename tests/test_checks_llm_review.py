@@ -33,8 +33,8 @@ class World:
             "repo", self.repo.url, upstream and upstream.url, upstream and "main")])
         monkeypatch.setattr(llm, "ask", self.ask)
 
-    def ask(self, url, key, model, messages, timeout, max_tokens):
-        self.limits = (timeout, max_tokens)
+    def ask(self, url, key, model, messages, timeout, max_tokens, effort=None):
+        self.limits, self.effort = (timeout, max_tokens), effort
         text = messages[1]["content"]
         self.calls.append(text)
         for path, answer in self.answers.items():
@@ -203,3 +203,12 @@ def test_a_model_call_has_five_minutes_and_16000_tokens_unless_set_otherwise(tmp
     assert world.limits == (300, 16_000)
     world.run(settings={**SETTINGS, "model_timeout_seconds": 90, "max_tokens": 5000})
     assert world.limits == (90, 5000)
+
+
+def test_the_reasoning_effort_setting_reaches_the_model_call(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    world.run()
+    assert world.effort is None
+    world.run(settings={**SETTINGS, "reasoning_effort": "none"})
+    assert world.effort == "none"

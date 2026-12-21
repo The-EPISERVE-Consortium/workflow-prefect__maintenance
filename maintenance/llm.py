@@ -39,10 +39,13 @@ def prompt(question: str, diff_files: list, context: list) -> list:
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(blocks)}]
 
 
-def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens: int = MAX_TOKENS) -> str:
+def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens: int = MAX_TOKENS,
+        effort: str | None = None) -> str:
     try:
-        reply = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=timeout,
-                              json={"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens})
+        body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+        if effort:  # "none" switches the model's thinking off
+            body["reasoning_effort"] = effort
+        reply = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=timeout, json=body)
         reply.raise_for_status()
         choice = reply.json()["choices"][0]
         if choice.get("finish_reason") == "length":
