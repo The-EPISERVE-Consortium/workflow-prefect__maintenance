@@ -14,7 +14,7 @@ artifact `maintenance-findings` and the mail.
 | `flows.failed_runs` | failed runs of the other deployments since the last report |
 | `flows.stuck_runs` | runs Pending or Running for over 6 h, or Late by over 6 h |
 | `health.backups` | a Velero schedule missing, paused, overdue or failed |
-| `health.certificates` | a certificate expiring within 14 days or not Ready |
+| `health.certificates` | a certificate expiring within 14 days or not Ready (not those in `kube-*` namespaces) |
 
 Settings, exceptions and thresholds are in `config.yaml`.
 

@@ -19,4 +19,5 @@ health:
     schedules: [daily-ckan, daily-default, daily-openproject, weekly-ckan, weekly-default, weekly-openproject]
   certificates:
     warn_days: 14
+    ignore_namespaces: ["kube-*"]   # cluster tools, not our own services
     hosts: ["episerve.zib.de:443", "lake-episerve.zib.de:443"]

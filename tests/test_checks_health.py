@@ -121,3 +121,12 @@ def test_hosts_are_checked_when_the_certificate_list_fails(monkeypatch):
     found, other = split(health.certificates(ctx, {"hosts": ["h:443"]}, None))
     assert [s for s, _ in found] == ["certificates", "h:443"]
     assert [type(o) for o in other] == [Incomplete]
+
+
+def test_certificates_of_ignored_namespaces_are_left_out():
+    other = certificate("x", 2)
+    other["metadata"]["namespace"] = "kube-system"
+    ctx = k8s(certificates=[other, certificate("a", 2)])
+    items = list(health.certificates(ctx, {"ignore_namespaces": ["kube-*"]}, None))
+    assert [i.subject for i in items if hasattr(i, "subject")] == ["ns/a", "ns/a"]
+    assert items[-1].what == "1 certificates, 0 hosts"

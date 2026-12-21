@@ -2,6 +2,7 @@
 import socket
 import ssl
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatch
 from hashlib import sha1
 
 import requests
@@ -100,6 +101,8 @@ def certificates(ctx, settings, cursor):
         found = []
         yield warn("certificates", f"cert-manager certificates not readable ({type(exc).__name__})")
         yield Incomplete("certificates not readable")
+    ignored = settings.get("ignore_namespaces", [])  # certificates that are not the platform's own
+    found = [c for c in found if not any(fnmatch(c["metadata"]["namespace"], pattern) for pattern in ignored)]
     for item in found:
         name = f"{item['metadata']['namespace']}/{item['metadata']['name']}"
         status = item.get("status", {})
