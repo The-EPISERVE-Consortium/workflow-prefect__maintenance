@@ -11,29 +11,33 @@ class SanitizeError(Exception):
     pass
 
 
+def gitleaks_found(text: str, gitleaks: str = "gitleaks", timeout: int = 30) -> list:
+    """The secrets gitleaks sees. The report holds them in clear text: memory only."""
+    command = [gitleaks, "stdin", "--no-banner", "--log-level", "error",
+               "--ignore-gitleaks-allow", "--exit-code", str(LEAKS),
+               "--report-format", "json", "--report-path", "-"]
+    try:
+        done = subprocess.run(command, input=text.encode(), capture_output=True, timeout=timeout)
+        if done.returncode == 0:
+            return []
+        if done.returncode != LEAKS:
+            raise SanitizeError(f"gitleaks exit {done.returncode}")
+        found = [entry["Secret"] for entry in json.loads(done.stdout)]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+        # from None: the original exception can carry the report
+        raise SanitizeError(type(exc).__name__) from None
+    if not found or not all(s and s in text for s in found):
+        raise SanitizeError("a reported secret cannot be located")
+    return found
+
+
 class Sanitizer:
     def __init__(self, secrets: list, gitleaks: str = "gitleaks", timeout: int = 30):
         self.secrets = [s for s in secrets if s]
         self.gitleaks, self.timeout = gitleaks, timeout
 
     def _found(self, text: str) -> list:
-        """The secrets gitleaks sees. The report holds them in clear text: memory only."""
-        command = [self.gitleaks, "stdin", "--no-banner", "--log-level", "error",
-                   "--ignore-gitleaks-allow", "--exit-code", str(LEAKS),
-                   "--report-format", "json", "--report-path", "-"]
-        try:
-            done = subprocess.run(command, input=text.encode(), capture_output=True, timeout=self.timeout)
-            if done.returncode == 0:
-                return []
-            if done.returncode != LEAKS:
-                raise SanitizeError(f"gitleaks exit {done.returncode}")
-            found = [entry["Secret"] for entry in json.loads(done.stdout)]
-        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
-            # from None: the original exception can carry the report
-            raise SanitizeError(type(exc).__name__) from None
-        if not found or not all(s and s in text for s in found):
-            raise SanitizeError("a reported secret cannot be located")
-        return found
+        return gitleaks_found(text, self.gitleaks, self.timeout)
 
     def clean_all(self, texts: list) -> list:
         """One gitleaks call for all texts."""
