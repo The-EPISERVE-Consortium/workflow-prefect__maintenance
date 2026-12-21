@@ -4,7 +4,7 @@
 """
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -17,6 +17,8 @@ from maintenance.registry import REGISTRY
 
 log = logging.getLogger("maintenance")
 BERLIN = ZoneInfo("Europe/Berlin")
+# the artifact can be read without a login; where code is weak or a secret may lie goes by mail only
+MAIL_ONLY = "code"
 WITHHELD_NIGHTS = 3
 
 
@@ -71,6 +73,17 @@ def _failure(key, result, config) -> list:
                else f"check failed: {result.error_type}")
     spec = REGISTRY[key]
     return [Finding(spec.category, spec.name, "warning", key, message)]
+
+
+def _not_reached(key, result) -> list:
+    """A check that was ended cannot say what it did not get to."""
+    if result.status == "ok" or not result.item_names:
+        return []
+    names = [n for n in result.item_names if not (n in result.items and result.items[n].started)]
+    spec = REGISTRY[key]
+    if not names:
+        return []
+    return [Finding(spec.category, spec.name, "info", "run", f"not checked in this run: {', '.join(names)}")]
 
 
 def _item_findings(result, sanitizer) -> tuple:
@@ -137,7 +150,8 @@ def nightly(config, deps: Deps) -> None:
     now, items = int(deps.now.timestamp()), {}
     for key in keys:
         result = results[key]
-        cleaned, hidden = deps.sanitizer.findings(result.findings + _failure(key, result, config))
+        cleaned, hidden = deps.sanitizer.findings(
+            result.findings + _failure(key, result, config) + _not_reached(key, result))
         listed[key] = deps.sanitizer.tested(result.tested)
         if "items" in REGISTRY[key].needs:
             found, tested, hidden_items = _item_findings(result, deps.sanitizer)
@@ -214,6 +228,10 @@ def _tested(listed: dict) -> list:
     out, category = ["", "## Tested"], None
     for key in sorted(listed):
         items = sorted(listed[key], key=lambda i: (order.get(i.result, 0), i.subject))
+        if REGISTRY[key].category == MAIL_ONLY:  # which items were looked at, not what was found
+            items = sorted((replace(i, result=i.result if i.result in ("ok", "skipped") else "see mail",
+                                    detail=i.detail if i.result == "skipped" else "") for i in items),
+                           key=lambda i: i.subject)
         if REGISTRY[key].category != category:
             category = REGISTRY[key].category
             out += ["", f"### {category}"]
@@ -231,9 +249,14 @@ def _artifact(findings, notes, rows, listed, now) -> str:
            "| Check | Status | Examined | " + " | ".join(SEVERITIES) + " |",
            "|---" * (3 + len(SEVERITIES)) + "|"]
     out += rows + [""] + [f"- note: {note}" for note in notes] + [""]
+    if any(f.category == MAIL_ONLY for f in findings):
+        out += ["findings of the code checks are only in the mail", ""]
+        findings = [f for f in findings if f.category != MAIL_ONLY]
+        if not findings:
+            out.append("no other findings")
     if findings:
         out += ["```json", json.dumps([f.to_dict() for f in findings], indent=2), "```"]
-    else:
+    elif "no other findings" not in out:
         out.append("no findings")
     out += _tested(listed)
     return "\n".join(out) + "\n"

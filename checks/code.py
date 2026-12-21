@@ -1,6 +1,7 @@
 """Source code and images: secrets in new commits, model reviews of the changes, image vulnerabilities."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -33,6 +34,18 @@ def _noter(name: str):
     return lambda severity, subject, message: Finding("code", name, severity, subject, message)
 
 
+def _stop_at(ctx, worst: float) -> float:
+    """After this time nothing new is started, so that what runs can finish before the check's limit.
+    At least half of the time there is stays usable."""
+    return ctx.deadline - min(worst, max(ctx.deadline - time.monotonic(), 0) / 2)
+
+
+def _quoted(text: str) -> str:
+    """One line of model text in which a mail program finds no link."""
+    text = " ".join(text.split())[:REASON].replace("://", "[:]//")
+    return re.sub(r"(?i)\bwww\.", "www[.]", text)
+
+
 def _checkout(repository, directory: Path, timeout: float) -> tuple:
     """(partial clone, upstream commit of a fork)."""
     token = os.environ.get("GITHUB_TOKEN")
@@ -43,7 +56,7 @@ def _checkout(repository, directory: Path, timeout: float) -> tuple:
     return git, upstream
 
 
-def repository_items(ctx, settings, cursor, note, check_repository):
+def repository_items(ctx, settings, cursor, note, stop, check_repository):
     """The item loop over the repositories, each in a partial clone of its own.
 
     check_repository(repository, git, upstream_sha, record) yields lines and returns success."""
@@ -54,15 +67,14 @@ def repository_items(ctx, settings, cursor, note, check_repository):
         limit = settings.get("item_timeout_seconds", ITEM_TIMEOUT)
         with tempfile.TemporaryDirectory() as tmp:
             try:
-                # the check's deadline bounds git; an item may overrun its limit by the unit it is in
                 git, upstream = _checkout(repository, Path(tmp) / "repo",
-                                          max(ctx.deadline - time.monotonic(), limit))
+                                          min(ctx.deadline - time.monotonic(), limit))
                 return (yield from check_repository(repository, git, upstream, record))
             except GitError as exc:
                 yield note("warning", name, f"not checked: {exc}")
                 raise ItemError(str(exc)) from None
 
-    yield from loop(sorted(found), cursor, ctx.deadline, note, check_item)
+    yield from loop(sorted(found), cursor, stop, note, check_item)
 
 
 def _scan(git: Git, sha: str, timeout: int) -> list:
@@ -91,6 +103,7 @@ def _scan(git: Git, sha: str, timeout: int) -> list:
 def secrets_check(ctx, settings, cursor):
     note = _noter("secrets")
     limit = settings.get("item_timeout_seconds", ITEM_TIMEOUT)
+    stop = _stop_at(ctx, limit)
 
     def check_repository(repository, git, upstream, record):
         def units(since, step, pin):
@@ -106,11 +119,12 @@ def secrets_check(ctx, settings, cursor):
             if pin and (left_out := git.count(since, step) - len(git.commits(since, step, exclude=pin))):
                 yield note("info", repository.name, f"not reviewed: upstream ({left_out} commits)")
 
-        budget = Budget(min(ctx.deadline, time.monotonic() + limit), settings.get("max_commits", 500))
+        budget = Budget(min(stop, time.monotonic() + limit), settings.get("max_commits", 500))
+        git.deadline = budget.deadline + limit  # git may run past the budget only by the commit it is on
         return (yield from walk(repository.name, git, record, settings, "", units, work, at_step_end, budget,
                                 note, upstream=upstream, back=cursor.get("back", 0)))
 
-    yield from repository_items(ctx, settings, cursor, note, check_repository)
+    yield from repository_items(ctx, settings, cursor, note, stop, check_repository)
 
 
 def _changes(git: Git, since: str, step: str, pin: str | None) -> list:
@@ -172,7 +186,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
                      settings.get("item_timeout_seconds", ITEM_TIMEOUT))
     found, dropped = llm.validate(llm.parse_answer(answer), {path: hunks}, context)
     for entry in found:
-        reason = " ".join(entry["reason"].split())[:REASON]
+        reason = _quoted(entry["reason"])
         line = entry["line"] if entry["side"] == "file" else f"{entry['side']}{entry['line']}"
         severity, prefix = ("info", "") if entry["severity"] == "low" else ("warning", "worth a look: ")
         yield Finding("code", f"llm_review.{name}", severity,
@@ -193,6 +207,10 @@ def llm_review(ctx, settings, cursor):
     found = {r.name: r for r in repositories(ctx.github, settings.get("repositories", {}))}
     reviews = settings.get("reviews", {})
     items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(reviews)]
+    # one model call and the screening of its parts
+    files = max((1 + len(review.get("context", [])) for review in reviews.values()), default=1)
+    stop = _stop_at(ctx, settings.get("item_timeout_seconds", ITEM_TIMEOUT)
+                    + files * settings.get("screen_timeout_seconds", SCREEN_TIMEOUT))
 
     with tempfile.TemporaryDirectory() as tmp:
         clones = {}  # one per repository, shared by its reviews
@@ -202,8 +220,13 @@ def llm_review(ctx, settings, cursor):
             review = reviews[name]
             try:
                 if repository_name not in clones:
-                    clones[repository_name] = _checkout(
-                        found[repository_name], Path(tmp) / repository_name, ctx.deadline - time.monotonic())
+                    try:
+                        clones[repository_name] = _checkout(
+                            found[repository_name], Path(tmp) / repository_name, ctx.deadline - time.monotonic())
+                    except GitError as exc:
+                        clones[repository_name] = exc  # the other reviews fail the same way
+                if isinstance(clones[repository_name], GitError):
+                    raise GitError(str(clones[repository_name]))
                 git, upstream = clones[repository_name]
                 missing, left_out = set(), {}
 
@@ -228,13 +251,13 @@ def llm_review(ctx, settings, cursor):
                         yield note("info", item, f"not reviewed: upstream ({count} commits)")
 
                 return (yield from walk(item, git, record, settings, fingerprint(settings, review), units, work,
-                                        at_step_end, Budget(ctx.deadline, None), note, upstream=upstream,
+                                        at_step_end, Budget(stop, None), note, upstream=upstream,
                                         back=cursor.get("back", 0)))
             except GitError as exc:
                 yield note("warning", item, f"not checked: {exc}")
                 raise ItemError(str(exc)) from None
 
-        yield from loop(items, cursor, ctx.deadline, note, check_item)
+        yield from loop(items, cursor, stop, note, check_item)
 
 
 def _running_images(ctx, namespaces: list) -> tuple:
@@ -321,4 +344,4 @@ def dependencies(ctx, settings, cursor):
             yield note(severity, _short(image), message)
             yield Tested(_short(image), severity, f"{critical} critical, {len(found) - critical} high")
 
-        yield from loop(images, cursor, ctx.deadline, note, check_item)
+        yield from loop(images, cursor, _stop_at(ctx, limit + 150), note, check_item)  # scan and clean
