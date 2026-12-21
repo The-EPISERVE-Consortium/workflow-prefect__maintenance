@@ -11,7 +11,7 @@ index 1..2 100644
  three
 @@ -10,2 +10,3 @@
  ten
-+ten and a half
++ten and a half, a longer line
  eleven
 diff --git a/old.py b/old.py
 deleted file mode 100644
