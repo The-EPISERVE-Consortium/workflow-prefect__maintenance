@@ -16,8 +16,28 @@ artifact `maintenance-findings` and the mail.
 | `health.backups` | a Velero schedule missing, paused, overdue or failed |
 | `health.certificates` | a certificate expiring within 14 days or not Ready (not those in `kube-*` namespaces) |
 | `health.github_token` | the cluster's `GITHUB_TOKEN` expiring within 14 days (warning), rejected by GitHub (critical) or not set |
+| `code.secrets` | a possible secret (file and line, never the value) in a new commit |
+| `code.llm_review` | what `zib/konrad-1x` finds in a new commit: security problems, documentation made wrong |
+| `code.dependencies` | HIGH or CRITICAL vulnerabilities with a fix in the images of the running pods and of the flows |
 
 Settings, exceptions and thresholds are in `config.yaml`.
+
+## Code checks
+
+- Repositories: the organisation's public ones that are not forks or archived, plus `extra` (private)
+  and `forks` in `config.yaml`. In a fork only what is not in the upstream branch is looked at.
+- `secrets` and `llm_review` go along the first-parent commits of the default branch from a checkpoint.
+  A first run sets the checkpoint to the head and reviews nothing; a run takes at most 50 commits per
+  repository. A step too large for one night continues the next one.
+- A unit (a commit to scan, one model call) that fails on 3 nights is reported as not checked and passed.
+  What is not reviewed (excluded path, binary, too large, possible secret) is listed.
+- A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
+- `dependencies` reports every night what is there, also what it reported before; accepted
+  vulnerability IDs go to `ignore`. Java libraries are not checked. The vulnerability database takes
+  about 2 GB of the pod's disk.
+- Each repository (and review) or image has a Prefect variable `maintenance__item__code__<check>__<hash>`
+  with its attempts and checkpoint. The flow never deletes one, so a repository that is missing for a
+  night keeps its checkpoint; delete the variable of a repository that is gone for good by hand.
 
 ## Reporting
 
@@ -25,9 +45,12 @@ Settings, exceptions and thresholds are in `config.yaml`.
   links the latest report (the artifact).
 - A check's watermark (`maintenance__watermark__*`) moves only when the check saw everything, nothing
   of it was withheld and the run was reported. The first run looks back 24 h, never more than 7 days.
-- Every check runs in its own process group with a time limit (default 120 s).
+- Every check runs in its own process group with a time limit (default 120 s; the code checks 30 to
+  60 minutes, with a limit per repository, image or model call).
 - Failed backups are remembered once reported (`maintenance__seen__health__backups`), since Velero
   records no time of failure.
+- The artifact can be read without a login, so it holds for the code checks only counts and the names
+  of what was looked at; their findings are in the mail and its `findings.json`.
 - The artifact starts with a table (each check, what it examined, its findings by severity) and ends
   with `Tested`: every item looked at, by category, with result and detail; problems first.
 - After a failed cursor read nothing is written in that run.
@@ -55,10 +78,12 @@ def disk(ctx, settings, cursor):
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/pytest            # needs gitleaks 8.30.1 on PATH for the integration tests
+.venv/bin/pytest            # needs gitleaks 8.30.1 and trivy 0.77.0 on PATH for the integration tests
 PREFECT_API_URL=https://prefect.episerve.zib.de/api .venv/bin/python -m maintenance.local flows.stuck_runs
 kubectl proxy --port=8765 &  # for the health checks
 K8S_API_URL=http://127.0.0.1:8765 .venv/bin/python -m maintenance.local health.backups
+# code checks: GITHUB_TOKEN (and ZIB_API_KEY for the review) in the environment, gitleaks on PATH
+.venv/bin/python -m maintenance.local code.llm_review --back 3 --only episerve_specs
 ```
 
 ## Deploy
