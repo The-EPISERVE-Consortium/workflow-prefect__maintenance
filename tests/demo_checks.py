@@ -1,0 +1,60 @@
+"""Checks used by the runner tests; registered only with MAINTENANCE_TEST_CHECKS=1."""
+import os
+import subprocess
+import sys
+import time
+
+from maintenance.findings import Cursor, Finding, Incomplete
+from maintenance.registry import check
+
+
+def finding(subject, message="m"):
+    return Finding("demo", "x", "warning", subject, message)
+
+
+@check("demo", "one")
+def one(ctx, settings, cursor):
+    print("printed by a check")
+    yield finding("s", f"cursor={cursor}")
+    yield Cursor({"watermark": "w"})
+
+
+@check("demo", "raises")
+def raises(ctx, settings, cursor):
+    raise ValueError("secret-ish text")
+    yield
+
+
+@check("demo", "hangs")
+def hangs(ctx, settings, cursor):
+    child = subprocess.Popen(["sleep", "600"])
+    yield finding("pids", f"{os.getpid()} {child.pid}")
+    time.sleep(600)
+
+
+@check("demo", "loud")
+def loud(ctx, settings, cursor):
+    sys.stderr.write("e" * (1 << 20))
+    for i in range(2000):
+        yield finding(str(i), "x" * 600)
+
+
+@check("demo", "flood")
+def flood(ctx, settings, cursor):
+    while True:
+        yield finding("f", "x" * 100_000)
+
+
+@check("demo", "partial")
+def partial(ctx, settings, cursor):
+    yield Incomplete("half")
+
+
+def _timed(ctx, settings, cursor):
+    start = time.time()
+    time.sleep(1)
+    yield finding("t", f"{start} {time.time()}")
+
+
+for i in range(6):
+    check("demo", f"timed{i}")(_timed)

@@ -1,0 +1,41 @@
+"""Runs one check in its own process: `python -m maintenance.child <key>`.
+
+stdin: {"settings", "context", "cursor"}. stdout: one JSON object per line. Everything a
+check prints goes to stderr, so it cannot disturb the protocol.
+"""
+import json
+import os
+import sys
+import traceback
+
+import checks  # noqa: F401  registers the checks
+from maintenance.context import Context
+from maintenance.findings import Cursor, Incomplete
+from maintenance.registry import REGISTRY
+
+
+def main(key: str) -> None:
+    protocol = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+
+    def send(**message):
+        protocol.write(json.dumps(message) + "\n")
+        protocol.flush()
+
+    try:
+        request = json.load(sys.stdin)
+        for item in REGISTRY[key].func(Context(request["context"]), request["settings"], request["cursor"]):
+            if isinstance(item, Cursor):
+                send(cursor=item.data)
+            elif isinstance(item, Incomplete):
+                send(incomplete=item.reason)
+            else:
+                send(finding=item.to_dict())
+        send(done=True)
+    except Exception as exc:
+        traceback.print_exc()
+        send(error=type(exc).__name__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
