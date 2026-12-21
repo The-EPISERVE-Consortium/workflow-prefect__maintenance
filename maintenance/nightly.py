@@ -9,8 +9,9 @@ from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from maintenance.cursors import CursorStore, StoreError, window
+from maintenance.cursors import CursorStore, StoreError, item_mark, window
 from maintenance.findings import SEVERITIES, Finding
+from maintenance.items import saved
 from maintenance.mail import build_message
 from maintenance.registry import REGISTRY
 
@@ -36,6 +37,7 @@ def _read(store, keys, now):
     cursors, nights, notes, down = {}, {}, [], False
     for key in keys:
         mark = seen = None
+        records = {}
         needs = REGISTRY[key].needs
         if not down:
             try:
@@ -43,11 +45,15 @@ def _read(store, keys, now):
                     mark = store.watermark(key)
                 if "seen" in needs:
                     seen = store.seen(key)
+                if "items" in needs:
+                    records = store.items(key)
                 nights[key] = store.withheld_nights(key)
             except (StoreError, ValueError):
                 down = True
         if "seen" in needs:
             cursors[key] = {"seen": seen}
+        if "items" in needs:
+            cursors[key] = {"items": records}
         if "window" in needs:
             w = window(mark, now)
             cursors[key] = {"window": {"start": w.start.isoformat(), "end": w.end.isoformat(), "note": w.note}}
@@ -67,6 +73,58 @@ def _failure(key, result, config) -> list:
     return [Finding(spec.category, spec.name, "warning", key, message)]
 
 
+def _item_findings(result, sanitizer) -> tuple:
+    """(findings, tested, names of items with withheld output) of a check's items, each on its own."""
+    findings, tested, hidden = [], [], set()
+    for name, item in result.items.items():
+        cleaned, withheld = sanitizer.findings(item.findings)
+        findings += cleaned
+        tested += sanitizer.tested(item.tested)
+        if withheld:
+            hidden.add(name)
+    return findings, tested, hidden
+
+
+def _absent(key, result, records, sanitizer, now) -> tuple:
+    """Records of items no longer listed: (new records by mark, findings, marks whose finding is clean)."""
+    changed, findings, shown = {}, [], set()
+    if result.item_names is None:  # the listing did not get that far
+        return changed, findings, shown
+    listed = {item_mark(name) for name in result.item_names}
+    spec = REGISTRY[key]
+    for mark, record in records.items():
+        if mark in listed:
+            if record.get("absent_since"):
+                changed[mark] = {**record, "absent_since": None, "absent_reported": False}
+            continue
+        changed[mark] = {**record, "absent_since": record.get("absent_since") or now}
+        if not record.get("absent_reported"):
+            cleaned, withheld = sanitizer.findings([Finding(
+                spec.category, spec.name, "info", record["item"], "no longer listed; its checkpoint is kept")])
+            findings += cleaned
+            if not withheld:
+                shown.add(mark)
+    return changed, findings, shown
+
+
+def _save_items(store, key, result, records, absent, shown, hidden, now, reported) -> list:
+    failed = False
+    names = {item_mark(name): name for name in result.items}
+    for mark in {*names, *absent}:
+        old = records.get(mark)
+        item = names.get(mark) or old["item"]
+        new = saved(absent.get(mark, old), item, result.items.get(item), now, reported, item in hidden)
+        if reported and mark in shown:
+            new["absent_reported"] = True
+        if new == (old or saved(None, item, None, now, reported, False)):
+            continue
+        try:
+            store.set_item(key, item, new)
+        except (StoreError, ValueError):
+            failed = True
+    return [f"items of {key} not saved"] if failed else []
+
+
 def nightly(config, deps: Deps) -> None:
     keys = [key for key in REGISTRY if config.enabled(key)]
     cursors, nights, notes, store_down = _read(deps.store, keys, deps.now)
@@ -74,11 +132,18 @@ def nightly(config, deps: Deps) -> None:
 
     findings, _ = deps.sanitizer.findings(config.problems)
     withheld, rows, listed = set(), [], {}
+    now, items = int(deps.now.timestamp()), {}
     for key in keys:
         result = results[key]
         cleaned, hidden = deps.sanitizer.findings(result.findings + _failure(key, result, config))
-        findings += cleaned
         listed[key] = deps.sanitizer.tested(result.tested)
+        if "items" in REGISTRY[key].needs:
+            found, tested, hidden_items = _item_findings(result, deps.sanitizer)
+            absent, gone, shown = _absent(key, result, cursors[key]["items"], deps.sanitizer, now)
+            cleaned, hidden = cleaned + found + gone, hidden or bool(hidden_items)
+            listed[key] += tested
+            items[key] = (absent, shown, hidden_items)
+        findings += cleaned
         if hidden:
             withheld.add(key)
             count = nights.get(key, 0) + 1
@@ -108,8 +173,12 @@ def nightly(config, deps: Deps) -> None:
     except Exception as exc:
         problems.append(f"artifact not created ({type(exc).__name__})")
 
-    if reported and not store_down:  # after a failed read nothing is written
-        problems += _save(deps.store, keys, results, nights, withheld)
+    if not store_down:  # after a failed read nothing is written
+        if reported:
+            problems += _save(deps.store, keys, results, nights, withheld)
+        for key, (absent, shown, hidden_items) in items.items():
+            problems += _save_items(deps.store, key, results[key], cursors[key]["items"], absent, shown,
+                                    hidden_items, now, reported)
     if problems:
         raise RuntimeError("; ".join(problems))
 
