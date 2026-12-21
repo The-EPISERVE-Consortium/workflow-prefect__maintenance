@@ -9,7 +9,7 @@ artifact `maintenance-findings` and the mail.
 | Check | Finding |
 |---|---|
 | `schema.missing_descriptions` | a data file, or a column, without a description |
-| `datasets.stale` | a dataset whose record was not updated for 2 days (weekly ones: 8) |
+| `datasets.stale` | a dataset whose record was not updated for 2 days (`weekly`: 8; `limits`: own number of days; `static`: never) |
 | `downloads.failed_runs` | failed `download__*` runs since the last report |
 | `flows.failed_runs` | failed runs of the other deployments since the last report |
 | `flows.stuck_runs` | runs Pending or Running for over 6 h, or Late by over 6 h |

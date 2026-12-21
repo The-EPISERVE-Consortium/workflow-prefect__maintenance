@@ -75,3 +75,10 @@ def test_local_runs_a_check_without_store_or_mail(monkeypatch, capsys):
     local.main(["demo.one"])
     out = capsys.readouterr().out
     assert "complete: True" in out and "window" in out
+
+
+def test_a_dataset_can_have_its_own_day_limit():
+    packages = [package(q) for q in ("monthly", "late", "w1")]
+    records = {"monthly": record(20), "late": record(40), "w1": record(20)}
+    settings = SETTINGS | {"limits": {"monthly": 35, "late": 35, "w1": 30}}
+    assert subjects(stale(ctx(packages, records), settings, None)) == ["late"]

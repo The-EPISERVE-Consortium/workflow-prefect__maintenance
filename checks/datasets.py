@@ -12,6 +12,7 @@ WEEKLY_DAYS = 8
 @check("datasets", "stale")
 def stale(ctx, settings, cursor):
     weekly, static = set(settings.get("weekly", [])), set(settings.get("static", []))
+    limits = settings.get("limits") or {}  # qid: days, for any other rhythm
     now = datetime.now(timezone.utc)
 
     def warn(subject, message):
@@ -32,6 +33,6 @@ def stale(ctx, settings, cursor):
         except (KeyError, TypeError, ValueError):
             yield warn(qid, "record has no readable kernel.modified")
             continue
-        limit = WEEKLY_DAYS if qid in weekly else settings.get("max_age_days", 2)
+        limit = limits.get(qid) or (WEEKLY_DAYS if qid in weekly else settings.get("max_age_days", 2))
         if now - modified > timedelta(days=limit):
             yield warn(qid, f"not updated since {modified:%Y-%m-%d} (limit {limit} days)")

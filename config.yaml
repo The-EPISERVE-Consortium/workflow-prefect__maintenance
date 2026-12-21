@@ -4,6 +4,7 @@ datasets:
     max_age_days: 2
     weekly: [q0602352424740, q9195450136888]
     static: [q4964349365217, q1654938992459, q7514381185897]
+    limits: {}           # any other rhythm: qid: days, e.g. q1234567890123: 35 for a monthly source
 schema:
   missing_descriptions:
     ignore:            # a file, or file:column
