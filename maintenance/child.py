@@ -6,12 +6,14 @@ check prints goes to stderr, so it cannot disturb the protocol.
 import json
 import os
 import sys
+import time
 import traceback
 from dataclasses import asdict
 
 import checks  # noqa: F401  registers the checks
 from maintenance.context import Context, Unreachable
-from maintenance.findings import Cursor, Examined, Finding, Incomplete, Tested
+from maintenance.findings import (Cursor, Examined, Finding, Incomplete, ItemDone, Items, ItemStart, Progress,
+                                  Tested, UnitFailed, UnitStart)
 from maintenance.registry import REGISTRY
 
 
@@ -26,17 +28,34 @@ def main(key: str) -> None:
     try:
         request = json.load(sys.stdin)
         context = Context(request["context"], timeout=request["item_timeout"])
+        context.deadline = time.monotonic() + request["deadline_seconds"]
+        current = None  # the item the findings belong to
         for item in REGISTRY[key].func(context, request["settings"], request["cursor"]):
-            if isinstance(item, Cursor):
+            owner = {"item": current} if current is not None else {}
+            if isinstance(item, Items):
+                send(items=list(item.names))
+            elif isinstance(item, ItemStart):
+                current = item.item
+                send(item_start=item.item)
+            elif isinstance(item, ItemDone):
+                current = None
+                send(item_done=asdict(item))
+            elif isinstance(item, UnitStart):
+                send(unit_start=asdict(item))
+            elif isinstance(item, UnitFailed):
+                send(unit_failed=asdict(item))
+            elif isinstance(item, Progress):
+                send(progress=asdict(item))
+            elif isinstance(item, Cursor):
                 send(cursor=item.data)
             elif isinstance(item, Tested):
-                send(tested=asdict(item))
+                send(tested=asdict(item), **owner)
             elif isinstance(item, Examined):
                 send(examined=item.what)
             elif isinstance(item, Incomplete):
                 send(incomplete=item.reason)
             else:
-                send(finding=item.to_dict())
+                send(finding=item.to_dict(), **owner)
         send(done=True)
     except Unreachable as exc:
         spec = REGISTRY[key]

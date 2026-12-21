@@ -45,3 +45,44 @@ class Tested:
     subject: str
     result: str = "ok"
     detail: str = ""
+
+
+# Checks that work through items (repositories, images) also yield these.
+
+@dataclass(frozen=True)
+class Items:
+    """Every item the check works on tonight."""
+    names: tuple
+
+
+@dataclass(frozen=True)
+class ItemStart:
+    item: str
+
+
+@dataclass(frozen=True)
+class ItemDone:
+    item: str
+    ok: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class UnitStart:
+    """`unit` is the whole identity: checkpoint, step, upstream, fingerprint, position."""
+    item: str
+    unit: dict
+
+
+@dataclass(frozen=True)
+class UnitFailed:
+    item: str
+    unit: dict
+    reason: str
+
+
+@dataclass(frozen=True)
+class Progress:
+    """One unit finished; `state` is the item's complete new saved state."""
+    item: str
+    state: dict

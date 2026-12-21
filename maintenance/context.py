@@ -88,6 +88,7 @@ class Kubernetes(Client):
 class Context:
     def __init__(self, spec: dict, timeout: int = TIMEOUT):
         self._spec, self._timeout, self._clients = spec, timeout, {}
+        self.deadline = None  # time.monotonic() after which a check stops starting work
 
     def _client(self, key, cls, source):
         if key not in self._clients:

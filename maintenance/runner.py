@@ -16,6 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_STDOUT = 8 * 1024 * 1024
 MAX_STDERR = 256 * 1024
 GRACE = 10
+RESERVE = 60  # checks stop starting work this long before their time limit
+
+
+@dataclass
+class ItemResult:
+    started: bool = False
+    done: bool = False
+    ok: bool = False
+    reason: str = ""
+    findings: list = field(default_factory=list)
+    tested: list = field(default_factory=list)
+    state: dict | None = None  # from the last finished unit
+    failed_unit: dict | None = None  # failed, or running when the check ended
+    open_unit: dict | None = None
 
 
 @dataclass
@@ -29,6 +43,37 @@ class CheckResult:
     cursor: dict | None = None
     examined: str | None = None
     tested: list = field(default_factory=list)
+    items: dict = field(default_factory=dict)
+    item_names: list | None = None
+
+
+def _item_message(result, message) -> bool:
+    def item(name):
+        return result.items.setdefault(name, ItemResult())
+
+    if "items" in message:
+        result.item_names = message["items"]
+    elif "item_start" in message:
+        item(message["item_start"]).started = True
+    elif "item_done" in message:
+        end = message["item_done"]
+        found = item(end["item"])
+        found.done, found.ok, found.reason = True, end["ok"], end["reason"]
+    elif "unit_start" in message:
+        item(message["unit_start"]["item"]).open_unit = message["unit_start"]["unit"]
+    elif "unit_failed" in message:
+        found = item(message["unit_failed"]["item"])
+        found.failed_unit, found.open_unit = message["unit_failed"]["unit"], None
+    elif "progress" in message:
+        found = item(message["progress"]["item"])
+        found.state, found.open_unit = message["progress"]["state"], None
+    elif "item" in message and "finding" in message:
+        item(message["item"]).findings.append(Finding.from_dict(message["finding"]))
+    elif "item" in message and "tested" in message:
+        item(message["item"]).tested.append(Tested(**message["tested"]))
+    else:
+        return False
+    return True
 
 
 def _kill(proc, sig):
@@ -94,6 +139,8 @@ def _run(key: str, limit: float, request: dict) -> CheckResult:
             message = json.loads(line)
         except ValueError:
             continue  # cut off by a kill
+        if _item_message(result, message):
+            continue
         if "finding" in message:
             result.findings.append(Finding.from_dict(message["finding"]))
         elif "tested" in message:
@@ -108,6 +155,8 @@ def _run(key: str, limit: float, request: dict) -> CheckResult:
             result.error_type = message["error"]
         elif "done" in message:
             done = True
+    for item in result.items.values():
+        item.failed_unit = item.failed_unit or item.open_unit
     if too_large.is_set():
         result.error_type = "OutputTooLarge"
     elif timed_out:
@@ -125,8 +174,10 @@ def run_checks(keys, config, context_spec: dict, parallel: int = 4, cursors: dic
 
     def one(key):
         request = {"settings": config.settings(key), "context": context_spec, "cursor": cursors.get(key),
-                   "item_timeout": config.item_timeout(key)}
+                   "item_timeout": config.item_timeout(key), "deadline_seconds": config.timeout(key) - RESERVE}
         return _run(key, config.timeout(key), request)
 
     with ThreadPoolExecutor(parallel) as pool:
-        return dict(zip(keys, pool.map(one, keys)))
+        # longest first: the long checks must not queue behind each other within the flow's time limit
+        futures = {key: pool.submit(one, key) for key in sorted(keys, key=config.timeout, reverse=True)}
+        return {key: futures[key].result() for key in keys}

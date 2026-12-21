@@ -4,7 +4,8 @@ import subprocess
 import sys
 import time
 
-from maintenance.findings import Cursor, Finding, Incomplete
+from maintenance.findings import (Cursor, Finding, Incomplete, ItemDone, Items, ItemStart, Progress,
+                                  UnitFailed, UnitStart)
 from maintenance.registry import check
 
 
@@ -78,3 +79,35 @@ def timeout_of_context(ctx, settings, cursor):
 def listed(ctx, settings, cursor):
     from maintenance.findings import Tested
     yield Tested("item", "ok", "detail")
+
+
+def demo_unit(position):
+    return {"checkpoint": "c", "step": "s", "upstream": None, "fingerprint": "f", "position": position}
+
+
+@check("demo", "items")
+def items(ctx, settings, cursor):
+    yield Items(("a", "b"))
+    yield ItemStart("a")
+    for position in range(3):
+        yield UnitStart("a", demo_unit(position))
+        yield finding(f"u{position}")
+        yield Progress("a", {"position": position + 1})
+    yield ItemDone("a", True)
+    yield finding("after")
+    yield ItemStart("b")
+    yield UnitStart("b", demo_unit(0))
+    time.sleep(600)
+
+
+@check("demo", "unit_fails")
+def unit_fails(ctx, settings, cursor):
+    yield ItemStart("x")
+    yield UnitStart("x", demo_unit(0))
+    yield UnitFailed("x", demo_unit(0), "boom")
+    yield ItemDone("x", False, "boom")
+
+
+@check("demo", "deadline")
+def deadline(ctx, settings, cursor):
+    yield finding(str(ctx.deadline - time.monotonic()))
