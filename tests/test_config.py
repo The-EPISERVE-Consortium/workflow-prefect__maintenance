@@ -49,7 +49,7 @@ def test_finding_round_trip():
 def test_the_code_checks_have_longer_default_limits(tmp_path):
     c = config(tmp_path, "")
     assert (c.timeout("code.secrets"), c.item_timeout("code.secrets")) == (1800, 300)
-    assert (c.timeout("code.dependencies"), c.item_timeout("code.dependencies")) == (1800, 300)
+    assert (c.timeout("code.dependencies"), c.item_timeout("code.dependencies")) == (3600, 600)
     assert (c.timeout("code.llm_review"), c.item_timeout("code.llm_review")) == (3600, 300)
 
 

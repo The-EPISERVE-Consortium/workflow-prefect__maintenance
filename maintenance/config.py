@@ -9,7 +9,7 @@ from maintenance.registry import REGISTRY
 
 TIMEOUT, ITEM_TIMEOUT = 120, 30
 # checks that work through repositories or images: (whole check, one item or model call)
-LIMITS = {"code.secrets": (1800, 300), "code.dependencies": (1800, 300), "code.llm_review": (3600, 300)}
+LIMITS = {"code.secrets": (1800, 300), "code.dependencies": (3600, 600), "code.llm_review": (3600, 300)}
 
 
 class Config:

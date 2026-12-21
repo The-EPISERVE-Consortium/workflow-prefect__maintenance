@@ -230,7 +230,7 @@ def _tested(listed: dict) -> list:
         items = sorted(listed[key], key=lambda i: (order.get(i.result, 0), i.subject))
         if REGISTRY[key].category == MAIL_ONLY:  # which items were looked at, not what was found
             items = sorted((replace(i, result=i.result if i.result in ("ok", "skipped") else "see mail",
-                                    detail=i.detail if i.result == "skipped" else "") for i in items),
+                                    detail=i.detail if i.result in ("ok", "skipped") else "") for i in items),
                            key=lambda i: i.subject)
         if REGISTRY[key].category != category:
             category = REGISTRY[key].category

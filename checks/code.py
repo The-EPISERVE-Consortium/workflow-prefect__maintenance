@@ -10,7 +10,7 @@ from pathlib import Path
 from maintenance import llm
 from maintenance.diffs import (MAX_CHUNK_CHARS, MAX_FILE_BYTES, excluded, fingerprint, parse, parse_combined,
                                parts)
-from maintenance.findings import Finding, Tested
+from maintenance.findings import SEVERITIES, Examined, Finding, Tested
 from maintenance.git import Git, GitError, token_env
 from maintenance.github import repositories
 from maintenance.items import ItemError, loop
@@ -32,6 +32,25 @@ LEAKS = 42  # gitleaks exits 1 also on errors
 
 def _noter(name: str):
     return lambda severity, subject, message: Finding("code", name, severity, subject, message)
+
+
+def _listed(item: str, lines, done):
+    """Passes an item's lines on and lists it as tested: ok, or the worst severity it found.
+    done() says afterwards what was done."""
+    worst = "ok"
+    try:
+        while True:
+            try:
+                line = next(lines)
+            except StopIteration as end:
+                yield Tested(item, worst, done())
+                return end.value
+            if isinstance(line, Finding) and line.severity != "info":
+                worst = min(worst, line.severity, key=(*SEVERITIES, "ok").index)
+            yield line
+    except (ItemError, GitError):
+        yield Tested(item, "warning", "not checked")
+        raise
 
 
 def _stop_at(ctx, worst: float) -> float:
@@ -56,13 +75,22 @@ def _checkout(repository, directory: Path, timeout: float) -> tuple:
     return git, upstream
 
 
-def repository_items(ctx, settings, cursor, note, stop, check_repository):
+def repository_items(ctx, settings, cursor, note, stop, check_repository, units, what):
     """The item loop over the repositories, each in a partial clone of its own.
 
     check_repository(repository, git, upstream_sha, record) yields lines and returns success."""
     found = {r.name: r for r in repositories(ctx.github, settings.get("repositories", {}))}
 
     def check_item(name, record):
+        first = not ((record or {}).get("state") or {}).get("checkpoint") and not cursor.get("back")
+        before = units[0]
+
+        def done():
+            return "first run: checkpoint set" if first else f"{units[0] - before} {what}"
+
+        return (yield from _listed(name, check_one(name, record), done))
+
+    def check_one(name, record):
         repository = found[name]
         limit = settings.get("item_timeout_seconds", ITEM_TIMEOUT)
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,6 +103,7 @@ def repository_items(ctx, settings, cursor, note, stop, check_repository):
                 raise ItemError(str(exc)) from None
 
     yield from loop(sorted(found), cursor, stop, note, check_item)
+    yield Examined(f"{len(found)} repositories, {units[0]} {what}")
 
 
 def _scan(git: Git, sha: str, timeout: int) -> list:
@@ -104,6 +133,7 @@ def secrets_check(ctx, settings, cursor):
     note = _noter("secrets")
     limit = settings.get("item_timeout_seconds", ITEM_TIMEOUT)
     stop = _stop_at(ctx, limit)
+    scanned = [0]
 
     def check_repository(repository, git, upstream, record):
         def units(since, step, pin):
@@ -111,6 +141,7 @@ def secrets_check(ctx, settings, cursor):
                     for n, sha in enumerate(git.commits(since, step, exclude=pin))]
 
         def work(unit):
+            scanned[0] += 1
             for leak in _scan(git, unit.payload, limit):
                 yield note("critical", f"{repository.name}@{unit.payload[:7]} {leak['File']}:{leak['StartLine']}",
                            f"possible secret ({leak['RuleID']})")
@@ -124,7 +155,8 @@ def secrets_check(ctx, settings, cursor):
         return (yield from walk(repository.name, git, record, settings, "", units, work, at_step_end, budget,
                                 note, upstream=upstream, back=cursor.get("back", 0)))
 
-    yield from repository_items(ctx, settings, cursor, note, stop, check_repository)
+    yield from repository_items(ctx, settings, cursor, note, stop, check_repository, scanned,
+                                "commits scanned")
 
 
 def _changes(git: Git, since: str, step: str, pin: str | None) -> list:
@@ -214,8 +246,18 @@ def llm_review(ctx, settings, cursor):
 
     with tempfile.TemporaryDirectory() as tmp:
         clones = {}  # one per repository, shared by its reviews
+        calls = [0]
 
         def check_item(item, record):
+            first = not ((record or {}).get("state") or {}).get("checkpoint") and not cursor.get("back")
+            before = calls[0]
+
+            def done():
+                return "first run: checkpoint set" if first else f"{calls[0] - before} model calls"
+
+            return (yield from _listed(item, check_review(item, record), done))
+
+        def check_review(item, record):
             repository_name, name = item.rsplit(":", 1)
             review = reviews[name]
             try:
@@ -237,6 +279,7 @@ def llm_review(ctx, settings, cursor):
                             for n, (commit, path, hunks, part) in enumerate(calls)]
 
                 def work(unit):
+                    calls[0] += 1
                     yield from _review(git, repository_name, name, review, settings, key, unit.step,
                                        *unit.payload, missing, note)
 
@@ -258,6 +301,7 @@ def llm_review(ctx, settings, cursor):
                 raise ItemError(str(exc)) from None
 
         yield from loop(items, cursor, stop, note, check_item)
+        yield Examined(f"{len(items)} reviews, {calls[0]} model calls")
 
 
 def _running_images(ctx, namespaces: list) -> tuple:
@@ -345,3 +389,4 @@ def dependencies(ctx, settings, cursor):
             yield Tested(_short(image), severity, f"{critical} critical, {len(found) - critical} high")
 
         yield from loop(images, cursor, _stop_at(ctx, limit + 150), note, check_item)  # scan and clean
+        yield Examined(f"{len(images)} images")
