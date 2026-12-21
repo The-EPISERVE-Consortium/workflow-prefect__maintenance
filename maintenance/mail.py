@@ -11,6 +11,8 @@ from itertools import groupby
 from maintenance.findings import SEVERITIES, Finding
 
 PER_CHECK, IN_ALL, LINE = 20, 200, 300
+# the public address: the flow itself talks to Prefect inside the cluster
+REPORT = "https://prefect.episerve.zib.de/artifacts/key/maintenance-findings"
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,8 @@ def build_message(findings: list, notes: list, now: datetime, all_clear: bool) -
         summary = "no findings"
     message = EmailMessage()
     message["Subject"] = f"[EPISERVE maintenance] {now:%Y-%m-%d}: {summary}"
-    message.set_content(_body(findings, notes) if findings or notes else "No findings.\n")
+    text = _body(findings, notes) if findings or notes else "No findings.\n"
+    message.set_content(f"{text}\nFull report of the latest run: {REPORT}\n")
     if findings:
         message.add_attachment(json.dumps([f.to_dict() for f in findings], indent=2).encode(),
                                maintype="application", subtype="json", filename="findings.json")

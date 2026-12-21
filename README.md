@@ -20,7 +20,8 @@ Settings, exceptions and thresholds are in `config.yaml`.
 
 ## Reporting
 
-- One mail per run with findings; on Mondays an all-clear when there is nothing to report.
+- One mail per run with findings; on Mondays an all-clear when there is nothing to report. Every mail
+  links the latest report (the artifact).
 - A check's watermark (`maintenance__watermark__*`) moves only when the check saw everything, nothing
   of it was withheld and the run was reported. The first run looks back 24 h, never more than 7 days.
 - Every check runs in its own process group with a time limit (default 120 s).

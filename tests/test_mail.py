@@ -88,3 +88,10 @@ def test_send_uses_starttls_and_login():
 
     send(build_message([f()], [], NOW, False), MailSettings("h", 587, "u", "p", "t"), smtp=Smtp)
     assert calls == [("connect", "h", 587, 30), ("tls", True), ("login", "u", "p"), ("send", "u", "t")]
+
+
+def test_every_mail_links_the_report():
+    url = "https://prefect.episerve.zib.de/artifacts/key/maintenance-findings"
+    for message in (build_message([f()], [], NOW, False), build_message([], [], NOW, True),
+                    build_message([], ["note"], NOW, False)):
+        assert url in body(message)
