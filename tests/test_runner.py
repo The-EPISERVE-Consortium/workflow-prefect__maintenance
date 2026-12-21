@@ -73,3 +73,9 @@ def test_at_most_parallel_checks_run_at_once():
     results = run([f"demo.timed{i}" for i in range(6)], parallel=4)
     spans = [tuple(map(float, r.findings[0].message.split())) for r in results.values()]
     assert max(sum(a <= start < b for a, b in spans) for start, _ in spans) <= 4
+
+
+def test_unreachable_source_is_a_finding():
+    r = run(["demo.unreach"])["demo.unreach"]
+    assert (r.status, r.complete) == ("ok", False)
+    assert [(f.subject, f.message) for f in r.findings] == [("Prefect", "Prefect not reachable")]

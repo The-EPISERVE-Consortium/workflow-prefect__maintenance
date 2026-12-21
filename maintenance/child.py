@@ -9,8 +9,8 @@ import sys
 import traceback
 
 import checks  # noqa: F401  registers the checks
-from maintenance.context import Context
-from maintenance.findings import Cursor, Incomplete
+from maintenance.context import Context, Unreachable
+from maintenance.findings import Cursor, Finding, Incomplete
 from maintenance.registry import REGISTRY
 
 
@@ -31,6 +31,12 @@ def main(key: str) -> None:
                 send(incomplete=item.reason)
             else:
                 send(finding=item.to_dict())
+        send(done=True)
+    except Unreachable as exc:
+        spec = REGISTRY[key]
+        send(finding=Finding(spec.category, spec.name, "warning", exc.source,
+                             f"{exc.source} not reachable").to_dict())
+        send(incomplete=f"{exc.source} not reachable")
         send(done=True)
     except Exception as exc:
         traceback.print_exc()

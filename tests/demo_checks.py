@@ -58,3 +58,10 @@ def _timed(ctx, settings, cursor):
 
 for i in range(6):
     check("demo", f"timed{i}")(_timed)
+
+
+@check("demo", "unreach")
+def unreach(ctx, settings, cursor):
+    from maintenance.context import Unreachable
+    raise Unreachable("Prefect")
+    yield
