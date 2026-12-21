@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import requests
 
-from maintenance.cursors import CursorStore, StoreError, rest_store, window
+from maintenance.cursors import CursorStore, StoreError, item_mark, rest_store, window
 
 NOW = datetime(2026, 12, 22, 7, 0, tzinfo=timezone.utc)
 
@@ -86,3 +86,43 @@ def test_seen_round_trip():
     store.set_seen("health.backups", ["a"])
     assert store.seen("health.backups") == ["a"]
     assert list(data) == ["maintenance__seen__health__backups"]
+
+
+RECORD = {"item": "repo", "first": 1, "last": 2, "success": None, "absent_since": None, "absent_reported": False,
+          "state": {"checkpoint": "c"}, "failed_at": None, "failures": 0}
+
+
+def test_item_records_round_trip():
+    data = {}
+    store = CursorStore(data.get, data.__setitem__,
+                        lambda prefix: {k: v for k, v in data.items() if k.startswith(prefix)})
+    store.set_item("code.secrets", "repo", RECORD)
+    store.set_item("code.llm_review", "other", RECORD)
+    mark = item_mark("repo")
+    assert list(data)[0] == f"maintenance__item__code__secrets__{mark}"
+    assert store.items("code.secrets") == {mark: RECORD}
+
+
+def paged(total, extra=()):
+    names = [{"name": f"maintenance__item__code__secrets__{n:010d}", "value": "{}"} for n in range(total)]
+    names += [{"name": name, "value": "{}"} for name in extra]
+
+    def request(method, url, **kwargs):
+        assert (method, url) == ("POST", "http://x/api/variables/filter")
+        body = kwargs["json"]
+        return Reply(200, names[body["offset"]:body["offset"] + body["limit"]])
+
+    return request
+
+
+def test_item_records_are_read_over_all_pages(monkeypatch):
+    other = ["x_maintenance__item__code__secrets__abc"]  # the prefix in the middle does not count
+    monkeypatch.setattr(requests, "request", paged(403, other))
+    assert len(rest_store("http://x/api").items("code.secrets")) == 403
+
+
+def test_a_failing_page_is_a_store_error(monkeypatch):
+    replies = iter([Reply(200, [{"name": "maintenance__item__code__secrets__1", "value": "{}"}] * 200), Reply(500)])
+    monkeypatch.setattr(requests, "request", lambda *a, **k: next(replies))
+    with pytest.raises(StoreError):
+        rest_store("http://x/api").items("code.secrets")

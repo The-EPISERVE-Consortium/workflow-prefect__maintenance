@@ -1,5 +1,6 @@
 """Watermarks, counters and reported events, kept as Prefect variables."""
 import json
+from hashlib import sha1
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -36,9 +37,21 @@ def _name(kind: str, key: str) -> str:
     return f"maintenance__{kind}__{key.replace('.', '__')}"
 
 
+def item_mark(item: str) -> str:
+    return sha1(item.encode()).hexdigest()[:10]
+
+
 class CursorStore:
-    def __init__(self, get, set):
-        self._get, self._set = get, set
+    def __init__(self, get, set, list_prefix=None):
+        self._get, self._set, self._list = get, set, list_prefix
+
+    def items(self, key: str) -> dict:
+        """Records of a check's items by mark. The flow never deletes one."""
+        prefix = _name("item", key) + "__"
+        return {name[len(prefix):]: json.loads(value) for name, value in self._list(prefix).items()}
+
+    def set_item(self, key: str, item: str, record: dict) -> None:
+        self._set(f"{_name('item', key)}__{item_mark(item)}", json.dumps(record))
 
     def watermark(self, key: str) -> datetime | None:
         value = self._get(_name("watermark", key))
@@ -82,4 +95,14 @@ def rest_store(api_url: str, timeout: int = 10) -> CursorStore:
         if call("PATCH", f"/variables/name/{name}", missing_ok=True, json={"value": value}) is None:
             call("POST", "/variables/", json={"name": name, "value": value})
 
-    return CursorStore(get, set)
+    def list_prefix(prefix):
+        found, offset = {}, 0
+        while True:
+            page = call("POST", "/variables/filter", json={
+                "variables": {"name": {"like_": prefix}}, "limit": 200, "offset": offset}).json()
+            found.update((v["name"], v["value"]) for v in page if v["name"].startswith(prefix))
+            if len(page) < 200:
+                return found
+            offset += len(page)
+
+    return CursorStore(get, set, list_prefix)
