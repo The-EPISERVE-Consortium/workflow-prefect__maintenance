@@ -27,11 +27,11 @@ class Reply:
 def test_a_call_sends_the_model_and_returns_the_text(monkeypatch):
     calls = []
     monkeypatch.setattr(requests, "post", lambda url, **kwargs: calls.append((url, kwargs)) or Reply())
-    assert ask("http://m", "sk-key", "zib/konrad-1x", [{"role": "user", "content": "q"}], 30) == ANSWER
+    assert ask("http://m", "sk-key", "zib/konrad-1x", [{"role": "user", "content": "q"}], 30, 20_000) == ANSWER
     url, kwargs = calls[0]
     assert url == "http://m" and kwargs["timeout"] == 30 and kwargs["headers"] == {"Authorization": "Bearer sk-key"}
     assert kwargs["json"]["model"] == "zib/konrad-1x" and kwargs["json"]["temperature"] == 0
-    assert kwargs["json"]["max_tokens"] == 16_000  # a runaway answer ends before the call's time limit
+    assert kwargs["json"]["max_tokens"] == 20_000  # a runaway answer ends before the call's time limit
 
 
 def test_an_answer_cut_off_at_the_limit_is_a_unit_error(monkeypatch):
@@ -41,7 +41,7 @@ def test_an_answer_cut_off_at_the_limit_is_a_unit_error(monkeypatch):
 
     monkeypatch.setattr(requests, "post", lambda url, **kwargs: Cut())
     with pytest.raises(UnitError, match="cut off"):
-        ask("http://m", "sk-key", "m", [], 30)
+        ask("http://m", "sk-key", "m", [], 30, 100)
 
 
 @pytest.mark.parametrize("failure", [Reply(500), Reply(content=None), requests.Timeout("sk-key")])
@@ -53,7 +53,7 @@ def test_a_failed_call_is_a_unit_error_without_the_key(monkeypatch, failure):
 
     monkeypatch.setattr(requests, "post", post)
     with pytest.raises(UnitError) as error:
-        ask("http://m", "sk-key", "m", [], 30)
+        ask("http://m", "sk-key", "m", [], 30, 100)
     assert "sk-key" not in str(error.value)
 
 

@@ -216,7 +216,8 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             context[file] = text
     messages = llm.prompt(review["question"], [(path, diff)], list(context.items()))
     answer = llm.ask(settings["url"], key, settings["model"], messages,
-                     settings.get("item_timeout_seconds", ITEM_TIMEOUT))
+                     settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
+                     settings.get("max_tokens", llm.MAX_TOKENS))
     found, dropped = llm.validate(llm.parse_answer(answer), {path: hunks}, context)
     for entry in found:
         reason = _quoted(entry["reason"])
@@ -242,7 +243,7 @@ def llm_review(ctx, settings, cursor):
     items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(reviews)]
     # one model call and the screening of its parts
     files = max((1 + len(review.get("context", [])) for review in reviews.values()), default=1)
-    stop = _stop_at(ctx, settings.get("item_timeout_seconds", ITEM_TIMEOUT)
+    stop = _stop_at(ctx, settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
                     + files * settings.get("screen_timeout_seconds", SCREEN_TIMEOUT))
 
     with tempfile.TemporaryDirectory() as tmp:

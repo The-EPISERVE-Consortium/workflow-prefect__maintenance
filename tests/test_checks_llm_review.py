@@ -33,7 +33,8 @@ class World:
             "repo", self.repo.url, upstream and upstream.url, upstream and "main")])
         monkeypatch.setattr(llm, "ask", self.ask)
 
-    def ask(self, url, key, model, messages, timeout):
+    def ask(self, url, key, model, messages, timeout, max_tokens):
+        self.limits = (timeout, max_tokens)
         text = messages[1]["content"]
         self.calls.append(text)
         for path, answer in self.answers.items():
@@ -193,3 +194,12 @@ def test_without_a_key_nothing_is_started(tmp_path, monkeypatch):
     monkeypatch.delenv("ZIB_API_KEY")
     items = world.run()
     assert messages(items) == ["ZIB_API_KEY is not set in the flow run"] and len(items) == 1
+
+
+def test_a_model_call_has_ten_minutes_and_32000_tokens_unless_set_otherwise(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    world.run()
+    assert world.limits == (600, 32_000)
+    world.run(settings={**SETTINGS, "model_timeout_seconds": 90, "max_tokens": 5000})
+    assert world.limits == (90, 5000)
