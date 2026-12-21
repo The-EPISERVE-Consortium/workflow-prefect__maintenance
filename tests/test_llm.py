@@ -31,6 +31,17 @@ def test_a_call_sends_the_model_and_returns_the_text(monkeypatch):
     url, kwargs = calls[0]
     assert url == "http://m" and kwargs["timeout"] == 30 and kwargs["headers"] == {"Authorization": "Bearer sk-key"}
     assert kwargs["json"]["model"] == "zib/konrad-1x" and kwargs["json"]["temperature"] == 0
+    assert kwargs["json"]["max_tokens"] == 16_000  # a runaway answer ends before the call's time limit
+
+
+def test_an_answer_cut_off_at_the_limit_is_a_unit_error(monkeypatch):
+    class Cut(Reply):
+        def json(self):
+            return {"choices": [{"finish_reason": "length", "message": {"content": '{"findings": ['}}]}
+
+    monkeypatch.setattr(requests, "post", lambda url, **kwargs: Cut())
+    with pytest.raises(UnitError, match="cut off"):
+        ask("http://m", "sk-key", "m", [], 30)
 
 
 @pytest.mark.parametrize("failure", [Reply(500), Reply(content=None), requests.Timeout("sk-key")])
