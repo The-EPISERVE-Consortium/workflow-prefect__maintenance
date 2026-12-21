@@ -41,6 +41,7 @@ class Examined:
 @dataclass(frozen=True)
 class Tested:
     """One item a check looked at; result is ok, skipped or the severity of what was found."""
+    __test__ = False  # not a test class, despite the name
     subject: str
     result: str = "ok"
     detail: str = ""
