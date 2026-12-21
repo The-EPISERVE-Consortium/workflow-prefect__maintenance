@@ -93,6 +93,8 @@ def _absent(key, result, records, sanitizer, now) -> tuple:
     listed = {item_mark(name) for name in result.item_names}
     spec = REGISTRY[key]
     for mark, record in records.items():
+        if not record.get("state"):
+            continue  # no checkpoint to keep: an image that was replaced, say
         if mark in listed:
             if record.get("absent_since"):
                 changed[mark] = {**record, "absent_since": None, "absent_reported": False}

@@ -249,3 +249,12 @@ def test_stale_counts_from_first_attempt_when_never_successful():
 def test_saved_without_a_result_changes_nothing():
     record = saved(None, "a", done(at=state(1)), NOW, True, False)
     assert saved(record, "a", None, NOW + DAY, True, False) == record
+
+
+def test_an_absent_item_without_a_checkpoint_is_not_reported():
+    world = Items()
+    world.set_items({"image": done()})
+    world.nightly()
+    world.set_items({}, names=[])
+    world.nightly()
+    assert not absent_line(world) and world.record("image")["absent_since"] is None

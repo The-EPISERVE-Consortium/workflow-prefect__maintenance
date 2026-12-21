@@ -1,4 +1,4 @@
-"""Source code and images: secrets in new commits and model reviews of the changes."""
+"""Source code and images: secrets in new commits, model reviews of the changes, image vulnerabilities."""
 import json
 import os
 import subprocess
@@ -9,7 +9,7 @@ from pathlib import Path
 from maintenance import llm
 from maintenance.diffs import (MAX_CHUNK_CHARS, MAX_FILE_BYTES, excluded, fingerprint, parse, parse_combined,
                                parts)
-from maintenance.findings import Finding
+from maintenance.findings import Finding, Tested
 from maintenance.git import Git, GitError, token_env
 from maintenance.github import repositories
 from maintenance.items import ItemError, loop
@@ -19,6 +19,13 @@ from maintenance.steps import Budget, Unit, UnitError, walk
 ITEM_TIMEOUT = 300
 SCREEN_TIMEOUT = 60
 REASON = 500
+NAMESPACES = ["default", "ckan", "openproject"]
+JAVA = ("Java libraries", "not checked (no Java database): Solr, ZooKeeper, Metabase")
+LISTED = 10
+# without the Java database a Java archive would stop the scan, so archives are skipped
+SCAN_FLAGS = ["--skip-db-update", "--skip-java-db-update", "--skip-files", "**/*.jar,**/*.war,**/*.ear,**/*.par",
+              "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--ignore-unfixed", "--platform", "linux/amd64",
+              "--image-src", "remote", "--format", "json", "--quiet"]
 LEAKS = 42  # gitleaks exits 1 also on errors
 
 
@@ -228,3 +235,90 @@ def llm_review(ctx, settings, cursor):
                 raise ItemError(str(exc)) from None
 
         yield from loop(items, cursor, ctx.deadline, note, check_item)
+
+
+def _running_images(ctx, namespaces: list) -> tuple:
+    """(image references of the long-running pods, one per digest; containers whose digest names no registry)."""
+    images, bare = {}, set()
+    for namespace in namespaces:
+        for pod in ctx.k8s.list(f"/api/v1/namespaces/{namespace}/pods"):
+            if any(o["kind"] == "Job" for o in pod["metadata"].get("ownerReferences", [])):
+                continue  # flow runs: their images are listed in the config
+            status = pod.get("status", {})
+            for container in status.get("containerStatuses", []) + status.get("initContainerStatuses", []):
+                image = container.get("imageID", "").removeprefix("docker-pullable://")
+                if "@sha256:" in image:
+                    images.setdefault(image.split("@", 1)[1], image)
+                elif image:
+                    bare.add(f"{namespace}/{pod['metadata']['name']}")
+    return sorted(images.values()), sorted(bare)
+
+
+def _short(image: str) -> str:
+    name, _, digest = image.partition("@sha256:")
+    return f"{name}@sha256:{digest[:12]}" if digest else image
+
+
+def _vulnerabilities(report: dict, ignored: list) -> list:
+    """(severity, id, package, installed, fixed), critical first, each once."""
+    found = {(v["Severity"], v["VulnerabilityID"], v["PkgName"], v.get("InstalledVersion", ""),
+              v.get("FixedVersion", ""))
+             for result in report.get("Results", []) for v in result.get("Vulnerabilities") or []
+             if v["VulnerabilityID"] not in ignored}
+    return sorted(found, key=lambda v: (v[0] != "CRITICAL", v[1], v[2]))
+
+
+@check("code", "dependencies", needs=("items",))
+def dependencies(ctx, settings, cursor):
+    note = _noter("dependencies")
+    trivy = settings.get("trivy", "trivy")
+    limit = settings.get("item_timeout_seconds", ITEM_TIMEOUT)
+    images, bare = _running_images(ctx, settings.get("namespaces", NAMESPACES))
+    images += [image for image in settings.get("flow_images", []) if image not in images]
+    for container in bare:
+        yield note("warning", container, "image not scanned: digest has no registry")
+    yield Tested(JAVA[0], "skipped", JAVA[1])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = ["--cache-dir", f"{tmp}/cache"]
+        env = {**os.environ, "TMPDIR": tmp}  # what a pull leaves behind goes with the directory
+
+        def run(*args, timeout):
+            return subprocess.run([trivy, *args], env=env, capture_output=True, timeout=timeout)
+
+        if run("image", "--download-db-only", "--quiet", *cache, timeout=900).returncode:
+            raise RuntimeError("vulnerability database not downloaded")
+
+        def scan(image):
+            try:
+                done = run("image", *SCAN_FLAGS, "--timeout", f"{limit}s", *cache, image, timeout=limit + 30)
+                if done.returncode:
+                    raise ItemError(f"trivy exit {done.returncode}")
+                return json.loads(done.stdout)
+            except subprocess.TimeoutExpired:
+                raise ItemError("timeout") from None
+            except ValueError:
+                raise ItemError("unreadable report") from None
+            finally:
+                run("clean", "--scan-cache", *cache, timeout=120)
+
+        def check_item(image, record):
+            yield from ()
+            try:
+                found = _vulnerabilities(scan(image), settings.get("ignore") or [])
+            except ItemError as exc:
+                yield note("warning", _short(image), f"image not scanned: {exc}")
+                yield Tested(_short(image), "warning", "not scanned")
+                raise
+            if not found:
+                yield Tested(_short(image))
+                return
+            critical = sum(v[0] == "CRITICAL" for v in found)
+            severity = "critical" if critical else "warning"
+            listed = ", ".join(f"{v[1]} ({v[2]} {v[3]} → {v[4]})" for v in found[:LISTED])
+            more = f" and {len(found) - LISTED} more" if len(found) > LISTED else ""
+            message = f"{critical} critical, {len(found) - critical} high with a fix: {listed}{more}"
+            yield note(severity, _short(image), message)
+            yield Tested(_short(image), severity, f"{critical} critical, {len(found) - critical} high")
+
+        yield from loop(images, cursor, ctx.deadline, note, check_item)
