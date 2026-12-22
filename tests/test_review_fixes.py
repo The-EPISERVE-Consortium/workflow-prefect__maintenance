@@ -108,7 +108,7 @@ def test_model_text_is_never_a_link(tmp_path, monkeypatch):
     world = Reviews(tmp_path, monkeypatch)
     world.repo.commit({"a.py": "1\n"})
     reason = "see https://evil.example/x and www.evil.example, or FTP://host"
-    world.answers = {"a.py": [dict(finding("a.py", 1), reason=reason)]}
+    world.answers = {"a.py": [dict(finding("L1"), reason=reason)]}
     (found,) = reviews(world.run())
     assert "://" not in found.message and "www." not in found.message
     assert "evil" in found.message
@@ -160,7 +160,7 @@ def test_every_repository_looked_at_is_listed_with_what_was_done(tmp_path, monke
 def test_a_review_with_a_finding_is_not_listed_as_ok(tmp_path, monkeypatch):
     world = Reviews(tmp_path, monkeypatch)
     world.repo.commit({"a.py": "1\n"})
-    world.answers = {"a.py": [finding("a.py", 1)]}
+    world.answers = {"a.py": [finding("L1")]}
     items = world.run()
     assert listed(items) == [("repo:security", "warning", "1 model calls")]
     assert examined(items) == ["1 reviews, 1 model calls"]

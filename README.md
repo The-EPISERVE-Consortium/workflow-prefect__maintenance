@@ -34,10 +34,15 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - A checkpoint is given up only when the server says it no longer has the commit; a fetch that fails for
   any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
-- A model answer has at most `max_tokens` (16 000, counting the model's thinking) and a call `model_timeout_seconds`
-  (300); `reasoning_effort: none` switches the model's thinking off (faster, but it finds less). A unit whose answer is cut off is asked again once with thinking off; the mail then has an info line
-  "reviewed without thinking" and `findings.json` marks those findings with `without_thinking`. If that fails too,
-  the unit is retried the next nights and, after 3, passed and reported.
+- Each review labels diff and context lines with IDs such as `[L1]`. The model cites an ID and Python
+  resolves it to a file, side and line number. Unknown IDs are dropped and counted.
+- Each request allows `max_tokens` (16 000 including thinking) and a read timeout of `model_timeout_seconds`
+  (300 seconds). After a token cutoff or read timeout the workflow retries once with thinking disabled,
+  unless `reasoning_effort: none` is already set. The mail flags fallback reviews as "reviewed without thinking"
+  and `findings.json` marks their findings with `without_thinking`. Failed retries follow the three-night rule.
+- Model call counts include retries and exclude skipped units. With `debug=True`, look for `llm_call` in the
+  pod log for request duration, outcome, thinking mode and token counts. Unavailable counts are null.
+  These entries omit prompts, answers and reasoning text.
 - A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
 - The mail is an overview (for an image: the counts); `findings.json`, attached to it, has every
   finding with its details (for an image each vulnerability: id, severity, package, installed and fixed

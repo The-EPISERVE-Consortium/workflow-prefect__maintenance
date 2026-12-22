@@ -193,7 +193,7 @@ def _cut(git: Git, repository: str, changes: list, settings: dict) -> tuple:
     return calls, left
 
 
-def _review(git, repository, name, review, settings, key, step, commit, path, hunks, context_missing, note):
+def _review(git, repository, name, review, settings, key, step, commit, path, hunks, context_missing, note, calls):
     """One screened model call and what it found on the lines it was given."""
     where = f"{repository}@{commit[:7]} {path}"
     screen_timeout = settings.get("screen_timeout_seconds", SCREEN_TIMEOUT)
@@ -214,8 +214,10 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
                        f"context file left out: possible secret: {repository}@{step[:7]} {file}")
         else:
             context[file] = text
-    messages = llm.prompt(review["question"], [(path, diff)], list(context.items()))
+    messages, references = llm.prompt(review["question"], path, hunks, context)
+
     def ask(effort):
+        calls[0] += 1
         return llm.ask(settings["url"], key, settings["model"], messages,
                        settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
                        settings.get("max_tokens", llm.MAX_TOKENS), effort)
@@ -223,15 +225,16 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
     effort, without = settings.get("reasoning_effort"), []
     try:
         answer = ask(effort)
-    except llm.CutOff:
+    except (llm.CutOff, llm.ReadTimeout) as exc:
         if effort == "none":
             raise
         answer = ask("none")  # a review that thought less is better than none
+        cause = "timed out" if isinstance(exc, llm.ReadTimeout) else "was cut off"
         without = [{"without_thinking": True}]
         yield replace(note("info", f"{repository}:{name}",
-                           f"reviewed without thinking, the answer with thinking was cut off: {where}"),
+                           f"reviewed without thinking, the answer with thinking {cause}: {where}"),
                       details=without)
-    found, dropped = llm.validate(llm.parse_answer(answer), {path: hunks}, context)
+    found, dropped = llm.validate(llm.parse_answer(answer), references)
     for entry in found:
         reason = _quoted(entry["reason"])
         line = entry["line"] if entry["side"] == "file" else f"{entry['side']}{entry['line']}"
@@ -255,9 +258,9 @@ def llm_review(ctx, settings, cursor):
     found = {r.name: r for r in repositories(ctx.github, settings.get("repositories", {}))}
     reviews = settings.get("reviews", {})
     items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(reviews)]
-    # one model call and the screening of its parts
+    attempts = 1 if settings.get("reasoning_effort") == "none" else 2
     files = max((1 + len(review.get("context", [])) for review in reviews.values()), default=1)
-    stop = _stop_at(ctx, settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
+    stop = _stop_at(ctx, attempts * settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
                     + files * settings.get("screen_timeout_seconds", SCREEN_TIMEOUT))
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -295,9 +298,8 @@ def llm_review(ctx, settings, cursor):
                             for n, (commit, path, hunks, part) in enumerate(calls)]
 
                 def work(unit):
-                    calls[0] += 1
                     yield from _review(git, repository_name, name, review, settings, key, unit.step,
-                                       *unit.payload, missing, note)
+                                       *unit.payload, missing, note, calls)
 
                 def at_step_end(since, step, pin):
                     at = f"{repository_name}@{step[:7]}"

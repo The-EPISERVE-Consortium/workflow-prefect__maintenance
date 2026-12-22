@@ -14,9 +14,10 @@ OLD = re.compile(r" -(\d+)")
 @dataclass(frozen=True)
 class Hunk:
     header: str
-    text: str  # header and body, as sent to the model
+    text: str  # header and body, as screened before adding references
     old_lines: frozenset  # removed and context lines, old numbering
     new_lines: frozenset  # added and context lines, new numbering
+    locations: tuple  # one citation per body line, None for non-citable lines
 
 
 @dataclass
@@ -41,17 +42,23 @@ def _hunk(lines: list) -> Hunk:
     parents, new = len(match[1]) - 1, int(match[2])
     old = int(OLD.search(lines[0])[1])
     old_lines, new_lines = set(), set()
+    locations = []
     for line in lines[1:]:
+        locations.append(None)
         marks = line[:parents]
         if marks.startswith("\\"):
             continue
         if "-" not in marks:
+            locations[-1] = ("new", new)
             new_lines.add(new)
             new += 1
         if parents == 1 and marks != "+":
+            if marks == "-":
+                locations[-1] = ("old", old)
             old_lines.add(old)
             old += 1
-    return Hunk(lines[0], "".join(f"{line}\n" for line in lines), frozenset(old_lines), frozenset(new_lines))
+    return Hunk(lines[0], "".join(f"{line}\n" for line in lines), frozenset(old_lines), frozenset(new_lines),
+                tuple(locations))
 
 
 def parse(text: str) -> list:

@@ -8,7 +8,7 @@ import pytest
 from checks import code
 from maintenance import llm
 from maintenance.cursors import item_mark
-from maintenance.findings import Finding, ItemDone, Items, Progress, UnitFailed
+from maintenance.findings import Examined, Finding, ItemDone, Items, Progress, UnitFailed
 from maintenance.github import Repository
 from maintenance.steps import UnitError
 from tests.gitrepo import Repo
@@ -70,14 +70,14 @@ def reviews(items, check="llm_review.security"):
     return [i for i in items if isinstance(i, Finding) and i.check == check]
 
 
-def finding(path, line, side="new", severity="high"):
-    return {"file": path, "side": side, "line": line, "severity": severity, "reason": "open\ndoor"}
+def finding(reference, severity="high"):
+    return {"reference": reference, "severity": severity, "reason": "open\ndoor"}
 
 
 def test_one_call_per_file_in_path_order(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch)
     step = world.repo.commit({"c.py": "3\n", "a.py": "1\n", "b.py": "2\n"})
-    world.answers = {"b.py": [finding("b.py", 1), finding("b.py", 9)]}
+    world.answers = {"b.py": [finding("L1"), finding("L9")]}
     items = world.run()
     assert world.diffed() == ["a.py", "b.py", "c.py"] and states(items)[-2]["position"] == 3
     assert states(items)[-1]["checkpoint"] == step
@@ -109,7 +109,7 @@ def test_deleted_files_are_reviewed_with_old_lines(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch)
     base = world.repo.commit({"auth.py": "check_login()\n"})
     step = world.repo.commit({"auth.py": None})
-    world.answers = {"auth.py": [finding("auth.py", 1, "old", "low")]}
+    world.answers = {"auth.py": [finding("L1", "low")]}
     (found,) = reviews(world.run(world.state(base)))
     assert (found.severity, found.subject) == ("info", f"repo@{step[:7]} auth.py:old1")
     assert found.message == 'model says "open door"'
@@ -121,12 +121,12 @@ def test_context_is_read_at_the_step_and_can_be_cited(tmp_path, monkeypatch):
     world.repo.commit({"README.md": "now\n"})
     settings = dict(SETTINGS, max_steps=1, reviews={"documentation": {
         "question": "Docs?", "context": ["README.md", "CLAUDE.md"]}})
-    world.answers = {"a.py": [finding("README.md", 1, "file")]}
+    world.answers = {"a.py": [finding("L2")]}
     cursor = {"items": {item_mark("repo:documentation"): {
         "item": "repo:documentation", "state": world.state(world.start), "failed_at": None, "failures": 0}}}
     ctx = SimpleNamespace(github=None, deadline=time.monotonic() + 300)
     items = list(code.llm_review(ctx, settings, cursor))
-    assert all("<<<FILE README.md\n1: then\n" in call for call in world.calls)
+    assert all(re.search(r"<<<FILE README.md\n\[L[0-9]+\] then\n", call) for call in world.calls)
     (found,) = reviews(items, "llm_review.documentation")[:1]
     assert found.subject == f"repo@{step[:7]} README.md:1"
     assert f"context file missing: CLAUDE.md: repo@{step[:7]}" in messages(items)
@@ -233,7 +233,7 @@ class Thinking:
 def test_an_answer_cut_off_while_thinking_is_asked_again_without_thinking(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch)
     world.repo.commit({"a.py": "1\n"})
-    world.answers = {"a.py": [finding("a.py", 1)]}
+    world.answers = {"a.py": [finding("L1")]}
     model = Thinking(world, monkeypatch)
     items = world.run()
     assert model.efforts == [None, "none"]
@@ -271,3 +271,22 @@ def test_no_second_try_when_thinking_is_off_already(tmp_path, monkeypatch):
     model = Thinking(world, monkeypatch, cut_off_always=True)
     world.run(settings={**SETTINGS, "reasoning_effort": "none"})
     assert model.efforts == ["none"]
+
+
+def test_read_timeout_retries_once_and_counts_both_calls(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": "1\n"})
+    attempts = []
+
+    def ask(*args):
+        attempts.append(args[-1])
+        if len(attempts) == 1:
+            raise llm.ReadTimeout("model read timed out")
+        return world.ask(*args)
+
+    monkeypatch.setattr(llm, "ask", ask)
+    items = world.run()
+    assert attempts == [None, "none"]
+    assert "timed out" in messages(items)[0]
+    assert Examined("1 reviews, 2 model calls") in items
+    assert ItemDone(ITEM, True) in items

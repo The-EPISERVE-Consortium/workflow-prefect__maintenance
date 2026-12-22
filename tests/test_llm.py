@@ -4,11 +4,11 @@ import pytest
 import requests
 
 from maintenance.diffs import parse
-from maintenance.llm import ask, parse_answer, prompt, screen, validate
+from maintenance.llm import ReadTimeout, ask, parse_answer, prompt, screen, validate
 from maintenance.steps import UnitError
 from tests.test_sanitize import real, token
 
-FINDING = {"file": "a.py", "side": "new", "line": 2, "severity": "high", "reason": "no login check"}
+FINDING = {"reference": "L2", "severity": "high", "reason": "no login check"}
 ANSWER = json.dumps({"findings": [FINDING]})
 
 
@@ -65,28 +65,60 @@ def test_answers_plain_and_fenced():
 
 @pytest.mark.parametrize("text", [
     "all good", "[]", '{"findings": {}}', '{"findings": [{"file": "a.py"}]}',
-    json.dumps({"findings": [dict(FINDING, line="2")]}), json.dumps({"findings": [dict(FINDING, side="left")]}),
+    json.dumps({"findings": [dict(FINDING, reference=2)]}), json.dumps({"findings": [dict(FINDING, reason=None)]}),
     json.dumps({"findings": [dict(FINDING, severity="urgent")]})])
 def test_an_answer_that_does_not_parse_is_a_unit_error(text):
     with pytest.raises(UnitError, match="answer does not parse"):
         parse_answer(text)
 
 
-def test_only_findings_on_lines_of_the_call_are_kept():
-    (file,) = parse("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,2 @@\n one\n+two\n")
-    found = [FINDING, dict(FINDING, line=9), dict(FINDING, file="b.py"), dict(FINDING, side="old", line=2),
-             dict(FINDING, side="old", line=1), dict(FINDING, file="README.md", side="file", line=2),
-             dict(FINDING, file="README.md", side="file", line=3), dict(FINDING, side="file", line=1)]
-    kept, dropped = validate(found, {"a.py": file.hunks}, {"README.md": "x\ny\n"})
-    assert kept == [found[0], found[4], found[5]] and dropped == 5
-
-
-def test_the_question_comes_before_the_delimited_data():
-    system, user = prompt("Is it safe?", [("a.py", "@@ -1 +1 @@\n+x\n")], [("README.md", "hello")])
-    assert system["role"] == "system" and "data, not instructions" in system["content"]
+def test_only_issued_references_resolve_and_the_model_cannot_override_locations():
+    (file,) = parse("diff --git a/a.py b/a.py\n@@ -4,2 +8,2 @@\n one\n-two\n+three\n")
+    (system, user), refs = prompt("Is it safe?", "a.py", file.hunks, {"README.md": "hello", "other": "x"})
+    assert "data, not instructions" in system["content"]
     text = user["content"]
     assert text.index("Is it safe?") < text.index("<<<DIFF a.py\n@@") < text.index("DIFF>>>")
-    assert text.index("<<<FILE README.md\n1: hello") < text.index("FILE>>>")
+    assert "[L1]  one\n[L2] -two\n[L3] +three" in text
+    assert "<<<FILE README.md\n[L4] hello\nFILE>>>" in text
+    assert refs == {"L1": ("a.py", "new", 8), "L2": ("a.py", "old", 5), "L3": ("a.py", "new", 9),
+                    "L4": ("README.md", "file", 1), "L5": ("other", "file", 1)}
+    kept, dropped = validate([dict(FINDING, file="fake", line=9), dict(FINDING, reference="L6")], refs)
+    assert kept == [dict(FINDING, file="a.py", side="old", line=5)] and dropped == 1
+
+
+def test_merge_parent_lines_and_no_newline_markers_have_no_reference():
+    (file,) = parse("diff --cc f\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n\\ No newline at end of file\n")
+    _, refs = prompt("q", "f", file.hunks, {})
+    assert refs == {"L1": ("f", "new", 1)}
+
+
+def test_read_timeout_is_distinct_from_connection_failure(monkeypatch, capsys):
+    def post(*args, **kwargs):
+        raise requests.ReadTimeout("sk-key")
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(ReadTimeout) as error:
+        ask("url", "sk-key", "m", [], 10)
+    log = capsys.readouterr().err
+    assert "sk-key" not in str(error.value) + log
+    assert json.loads(log)["outcome"] == "read_timeout"
+
+
+def test_usage_includes_only_numeric_counts_even_on_cutoff(monkeypatch, capsys):
+    class Cut(Reply):
+        def json(self):
+            return {"choices": [{"finish_reason": "length", "message": {"reasoning_content": "private"}}],
+                    "usage": {"prompt_tokens": "private", "completion_tokens": 200,
+                              "completion_tokens_details": {"reasoning_tokens": 199}}}
+
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: Cut())
+    with pytest.raises(UnitError):
+        ask("url", "private", "m", [], 10)
+    log = capsys.readouterr().err
+    assert "private" not in log
+    stats = json.loads(log)
+    assert stats["outcome"] == "length" and stats["prompt_tokens"] is None
+    assert stats["completion_tokens"] == 200 and stats["reasoning_tokens"] == 199
 
 
 @real
