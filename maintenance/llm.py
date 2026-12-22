@@ -33,7 +33,7 @@ def screen(text: str, timeout: int) -> bool:
         raise UnitError(f"screening failed: {exc}") from None
 
 
-def prompt(question: str, path: str, hunks: list, context: dict, evidence=False) -> tuple:
+def prompt(question: str, path: str, hunks: list, context: dict, evidence=False, others=()) -> tuple:
     references = {}
 
     def label(file, side, line):
@@ -41,12 +41,14 @@ def prompt(question: str, path: str, hunks: list, context: dict, evidence=False)
         references[ref] = (file, side, line)
         return f"[{ref}] "
 
-    blocks = [question, f"<<<DIFF {path}"]
-    for hunk in hunks:
-        blocks.append(hunk.header)
-        for text, location in zip(hunk.text.split("\n")[1:-1], hunk.locations, strict=True):
-            blocks.append((label(path, *location) if location else "") + text)
-    blocks.append("DIFF>>>")
+    blocks = [question]
+    for file, group in [(path, hunks), *others]:
+        blocks.append(f"<<<DIFF {file}")
+        for hunk in group:
+            blocks.append(hunk.header)
+            for text, location in zip(hunk.text.split("\n")[1:-1], hunk.locations, strict=True):
+                blocks.append((label(file, *location) if location else "") + text)
+        blocks.append("DIFF>>>")
     for file, text in context.items():
         blocks.append(f"<<<FILE {file}")
         lines = text.items() if isinstance(text, dict) else enumerate(text.splitlines(), 1)
@@ -78,7 +80,7 @@ class CutOff(UnitError):
 
 
 def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens: int = MAX_TOKENS,
-        effort: str | None = None, *, temperature=0, stream=False, repeat_words=512) -> str:
+        effort: str | None = None, *, temperature=0, stream=False, repeat_words=512, verifying=False) -> str:
     started = time.monotonic()
     usage, outcome = {}, "error"
     try:
@@ -131,7 +133,7 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise UnitError(f"model call failed: {type(exc).__name__}") from None
     finally:
-        _log_usage(usage, outcome, effort == "none", time.monotonic() - started)
+        _log_usage(usage, outcome, effort == "none", time.monotonic() - started, verifying)
     return content
 
 
@@ -144,14 +146,14 @@ def _reasoning_tokens(usage):
     return usage.get("reasoning_tokens")
 
 
-def _log_usage(usage, outcome, without_thinking, elapsed):
+def _log_usage(usage, outcome, without_thinking, elapsed, verifying):
     # The proxy response is untrusted. Only emit numeric counters and local metadata.
     def count(source, key):
         value = source.get(key) if isinstance(source, dict) else None
         return value if type(value) is int and 0 <= value < 10**12 else None
 
     reasoning = _reasoning_tokens(usage)
-    print(json.dumps({"event": "llm_call", "outcome": outcome, "seconds": round(elapsed, 2),
+    print(json.dumps({"event": "llm_call", "verification": verifying, "outcome": outcome, "seconds": round(elapsed, 2),
                       "without_thinking": without_thinking, "prompt_tokens": count(usage, "prompt_tokens"),
                       "completion_tokens": count(usage, "completion_tokens"),
                       "reasoning_tokens": reasoning if type(reasoning) is int and 0 <= reasoning < 10**12 else None}),

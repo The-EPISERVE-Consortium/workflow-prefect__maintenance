@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from maintenance import llm, streaming
+from maintenance import llm, selection, streaming, verification
 from maintenance import review as reviews
 from maintenance.diffs import (MAX_CHUNK_CHARS, MAX_FILE_BYTES, excluded, fingerprint, parse, parse_combined,
                                parts)
@@ -195,14 +195,26 @@ def _cut(git: Git, repository: str, changes: list, settings: dict) -> tuple:
 
 
 def _review(git, repository, name, review, settings, key, step, commit, path, hunks, context_missing, note, calls,
-            target=None, deadline=None, seen=None, links=None):
+            target=None, deadline=None, seen=None, links=None, cache=None):
     """Run one review unit, screening every input before the initial call and any retries."""
-    where = f"{repository}@{commit[:7]} {path}"
     screen_timeout = settings.get("screen_timeout_seconds", SCREEN_TIMEOUT)
-    diff = "".join(hunk.text for hunk in hunks)
-    if not llm.screen(diff, screen_timeout):
-        yield note("info", f"{repository}:{name}", f"not reviewed: possible secret in the change: {where}")
+    security = isinstance(target, selection.Batch)
+    groups = [(path, hunks)]
+    if security:
+        groups.extend(target.others)
+        target = None
+    screened = []
+    for file, group in groups:
+        if llm.screen("".join(h.text for h in group), screen_timeout):
+            screened.append((file, group))
+        else:
+            yield note("info", f"{repository}:{name}",
+                       f"not reviewed: possible secret in the change: {repository}@{commit[:7]} {file}")
+    if not screened:
         return
+    (path, hunks), *others = screened
+    where = f"{repository}@{commit[:7]} {path}"
+    diff = "".join(h.text for h in hunks)
     context = {}
     for file in ([] if target else review.get("context", [])):
         text = git.show(step, file)
@@ -218,6 +230,13 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             context[file] = text
     question = review["question"]
     optional = {}
+    if security:
+        limit = settings.get("max_chunk_chars", MAX_CHUNK_CHARS)
+        for file, group in screened:
+            source = git.show(commit, file)
+            block = selection.source_context(source, file, group, limit // len(screened))
+            if block and llm.screen("\n".join(block.values()), screen_timeout):
+                optional[file] = block
     if target:
         question = f"{review['docstrings']} Function: {target.name}."
         if target.helpers and llm.screen("\n".join(target.helpers.values()), screen_timeout):
@@ -225,7 +244,23 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
     elif review.get("sections"):
         if not context:
             return
-        context = {file: reviews.sections(text, path, hunks) for file, text in context.items()}
+        if review.get("select") and path in review["context"]:
+            related = selection.documented_source(git, commit, hunks, settings)
+            if not related or not llm.screen(related[1], screen_timeout):
+                yield note("info", f"{repository}:{name}", f"skipped: no screened source reference: {where}")
+                return
+            context = {file: value for file, value in context.items() if file == path}
+            if not context:
+                return
+            context[related[0]] = related[1]
+            question += " Check the changed Markdown claim against the supplied source. Cite the changed claim as evidence."
+        else:
+            context = {file: reviews.sections(text, path, hunks, review.get("select"))
+                       for file, text in context.items()}
+            context = {k: v for k, v in context.items() if v}
+            if not context:
+                yield note("info", f"{repository}:{name}", f"skipped: no matching documentation: {where}")
+                return
     if links and not optional:
         related = reviews.support(links, commit, path, diff, settings.get("max_chunk_chars", MAX_CHUNK_CHARS) - len(diff))
         if related and related[0] not in context and llm.screen(related[1], screen_timeout):
@@ -234,15 +269,34 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
     options = {k: settings[k] for k in ("temperature", "stream", "repeat_words") if k in settings}
     timeout = settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
     effort = settings.get("reasoning_effort")
-    messages, references = llm.prompt(question, path, hunks, context | optional, require)
+    messages, references = llm.prompt(question, path, hunks, context | optional, require, others)
 
-    def ask(mode):
+    def ask(mode, request=None):
+        verifying = request is not None
+        request = request or messages
+        cache_id = verification.cache_key(settings["model"], request, [settings["url"], mode, options,
+                                          settings.get("max_tokens", llm.MAX_TOKENS)])
+        if cache is not None and cache_id in cache:
+            return cache[cache_id]
         remaining = timeout if deadline is None else min(timeout, int(deadline - time.monotonic()))
         if remaining <= 0:
             raise UnitError("review time budget exhausted")
         calls[0] += 1
-        return llm.ask(settings["url"], key, settings["model"], messages, remaining,
-                       settings.get("max_tokens", llm.MAX_TOKENS), mode, **options)
+        kwargs = dict(options, verifying=True) if verifying else options
+        answer = llm.ask(settings["url"], key, settings["model"], request, remaining,
+                         settings.get("max_tokens", llm.MAX_TOKENS), mode, **kwargs)
+        if cache is not None and len(answer) < 64000:
+            try:
+                if verifying:
+                    verification.verdicts(answer, len(accepted))
+                else:
+                    llm.parse_answer(answer)
+            except UnitError:
+                return answer
+            if len(cache) >= 512:
+                cache.pop(next(iter(cache)))
+            cache[cache_id] = answer
+        return answer
 
     without = []
     recoverable = (llm.ReadTimeout, llm.CutOff, llm.ReasoningOnly, streaming.Repetition)
@@ -253,7 +307,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             # Keep all required evidence and drop optional support on a second reasoning pass.
             if not optional or effort == "none" or (deadline and deadline - time.monotonic() < 2 * timeout):
                 raise
-            messages, references = llm.prompt(question, path, hunks, context, require)
+            messages, references = llm.prompt(question, path, hunks, context, require, others)
             answer = ask(effort)
     except recoverable as exc:
         if effort == "none":
@@ -271,8 +325,24 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
                            f"reviewed without thinking, the answer with thinking {cause}: {where}"),
                       details=without)
     found, dropped = llm.validate(llm.parse_answer(answer), references)
-    accepted = reviews.validate(found, references, path, hunks, review, target, require)
+    accepted = reviews.validate(found, references, path, hunks, review, target, require, others)
     dropped += len(found) - len(accepted)
+    if accepted and settings.get("verify_findings"):
+        try:
+            verdicts = verification.verify(accepted, messages, ask, screen_timeout)
+        except UnitError as exc:
+            yield note("warning", f"{repository}:{name}", f"verification unavailable ({exc}): {where}")
+            verdicts = [("uncertain", "Verification unavailable")] * len(accepted)
+        retained = []
+        for entry, (status, explanation) in zip(accepted, verdicts, strict=True):
+            if status == "unsupported" or (status == "uncertain" and review.get("sections")):
+                continue
+            entry["verdict"] = {"verification": status, "explanation": _quoted(explanation)}
+            retained.append(entry)
+        if len(accepted) != len(retained):
+            yield note("info", f"{repository}:{name}",
+                       f"{len(accepted)-len(retained)} unconfirmed candidates suppressed: {where}")
+        accepted = retained
     for entry in accepted:
         identity = (commit, entry["file"], entry["side"], entry["line"], entry.get("location"), entry["reason"])
         if seen is not None:
@@ -283,10 +353,14 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
         if "location" in entry:
             file, side, number = entry["location"]
             details = without + [{"evidence": {"file": file, "side": side, "line": number}}]
+        if "verdict" in entry:
+            details = details + [entry["verdict"]]
         reason = _quoted(entry["reason"])
         line = entry["line"] if entry["side"] == "file" else f"{entry['side']}{entry['line']}"
         severity, prefix = ("info", "") if entry["severity"] == "low" else ("warning", "worth a look: ")
         said = f"reviewed without thinking: model says" if without else "model says"
+        if entry.get("verdict", {}).get("verification") == "uncertain":
+            prefix = "unverified: "
         yield Finding("code", f"llm_review.{name}", severity,
                       f"{repository}@{commit[:7]} {entry['file']}:{line}", f'{prefix}{said} "{reason}"', details)
     if dropped:
@@ -314,6 +388,7 @@ def llm_review(ctx, settings, cursor):
     with tempfile.TemporaryDirectory() as tmp:
         clones = {}  # one per repository, shared by its reviews
         calls = [0]
+        cache = {} if settings.get("cache_reviews") else None
 
         def check_item(item, record):
             first = not ((record or {}).get("state") or {}).get("checkpoint") and not cursor.get("back")
@@ -352,7 +427,7 @@ def llm_review(ctx, settings, cursor):
                 def work(unit):
                     yield from _review(git, repository_name, name, review, settings, key, unit.step,
                                        *unit.payload[:3], missing, note, calls, unit.payload[3],
-                                       ctx.deadline - 2, seen, links)
+                                       ctx.deadline - 2, seen, links, cache)
 
                 def at_step_end(since, step, pin):
                     at = f"{repository_name}@{step[:7]}"

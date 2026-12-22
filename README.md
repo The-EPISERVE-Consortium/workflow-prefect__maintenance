@@ -34,21 +34,37 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - A checkpoint is given up only when the server says it no longer has the commit; a fetch that fails for
   any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
-- Security reviews use one file diff or part per task. The documentation checkpoint tracks two
-  kinds of task separately within each commit. When a question or task layout changes, only an
-  unfinished step restarts.
-  - For Python, the check parses the committed source with `ast` and reviews each changed function
-    or method with a docstring. It includes the complete function and, where space permits, local
-    helpers called directly. It never imports or executes repository code. Files that cannot be parsed
-    and functions above the size limit are reported.
-  - A separate review compares the diff with sections of README.md and CLAUDE.md selected by changed
-    identifiers, options and filenames. Without a match the whole eligible document is used. A matching
-    section can miss an indirectly related claim. The check can include one related Python definition
-    from another changed file in the same commit. Context selection is heuristic.
-- All code and context go through gitleaks before transmission. Each line has an ID such as `[L1]`.
-  With `require_evidence: true`, the model must cite both the claim (or security issue) and a changed
-  line. Invalid citations are counted and dropped. The evidence location goes in `findings.json`.
-  Citation checks establish that lines exist, not whether the model's interpretation is correct.
+- With `select: true`, the LLM skips recognized generated files and Python edits with identical
+  syntax trees (formatting and ordinary comments). Documentation skips tests. Security checks
+  retain tests or prose with signals such as credentials, authentication, deployment or network
+  access. These heuristics can miss indirect effects. Skips appear in the report. The independent
+  gitleaks commit scan still covers these changes.
+- With `group_security: true`, security tasks combine up to four files from one commit when they
+  share symbols or are small changes in one directory. The grouping budget is 16,000 diff characters.
+  Larger single diffs retain the original chunk limit. Each diff is screened separately. Optional
+  current source includes small files (up to 15,000 characters) or, for larger Python files,
+  enclosing functions, decorators, imports and direct helpers where space permits. A group shares
+  the `max_chunk_chars` source budget. Non-Python files above the threshold use the diff alone.
+- Documentation uses two kinds of tasks under one checkpoint. A changed question or task layout
+  restarts an unfinished step.
+  - Python functions and methods with docstrings are reviewed individually with the complete
+    changed function and optional helpers. The check parses source with `ast` without executing it.
+  - Markdown reviews select README.md and CLAUDE.md sections by changed identifiers, options and paths.
+    With no match, only likely public interface and configuration changes get the whole eligible
+    document. A change to a context document itself needs an explicit reference to an eligible source
+    path. The check can also add a related Python definition changed in the same commit.
+- Code and context go through gitleaks before transmission. Citable lines have IDs such as `[L1]`.
+  With `require_evidence: true`, the model must cite a claim or security issue and a changed line.
+  Invalid citations are counted and dropped. Evidence locations go in `findings.json`.
+- With `verify_findings: true`, only reviews with valid candidates trigger a second request.
+  The same model receives the original evidence and screened candidates in a fresh conversation
+  with thinking disabled. The verifier classifies each candidate and gives a reason. Unsupported
+  claims and uncertain documentation claims are suppressed and counted. Uncertain security findings
+  remain marked unverified. A failed verification produces a warning and uncertain verdicts.
+  A confirmed verdict is still a model judgment.
+- `cache_reviews: true` reuses up to 512 responses within one check. SHA-256 keys include the model,
+  endpoint, sampling settings and full messages. Screening and citation checks still run on cache
+  hits. The in-memory cache expires with the check and writes no code or findings to Prefect variables.
 - Each request allows `max_tokens` (16 000 including thinking) and `model_timeout_seconds` (300 s).
   The configured temperature is 0.6. With `stream: true`, the check closes a stream after
   `repeat_words` (512) words of consecutive previously seen 40-word windows in reasoning.
@@ -58,7 +74,7 @@ Settings, exceptions and thresholds are in `config.yaml`.
   The mail flags fallback reviews as "reviewed without thinking" and `findings.json` marks findings
   with `without_thinking`. Failed retries follow the three-night rule. Disconnecting the client
   does not guarantee that the server stops generating.
-- Model call counts include retries and exclude skipped units. With `debug=True`, look for `llm_call` in the
+- Model call counts include retries and verification and exclude cache hits and skipped units. With `debug=True`, look for `llm_call` in the
   pod log for request duration, outcome, thinking mode and token counts. Unavailable counts are null.
   These entries omit prompts, answers and reasoning text.
 - A further LLM review of the same commits is one more entry under `code.llm_review.reviews`.
@@ -134,7 +150,7 @@ python -m maintenance.benchmark --case privacy --case redacted
 ```
 
 The baseline uses the earlier broad questions, non-streaming requests, temperature zero and
-no evidence requirement. Each JSON line records one case, including all of its tasks, retries,
+no evidence requirement, selection or verification. Each JSON line records one case, including all of its tasks, retries,
 sanitized findings and request metrics. Keep these reports private. Standard error shows separate
 totals for documentation and security. Token sums exclude unavailable counters.
 
@@ -142,6 +158,10 @@ totals for documentation and security. Token sums exclude unavailable counters.
 |---|---|
 | `missing-fields` | Specs `092b548`, table_schema.py line 80. An empty publisher schema returns None instead of delegating. |
 | `empty-columns` | Specs `33f2456`, line 88. Empty columns bypass delegation even with a usable schema. |
+| `timeout-maximum` | A remaining time budget can shorten a timeout without violating the documented maximum. |
+| `baseline-default` | The default model key and temperature can be overridden. |
+| `validation-elsewhere` | The caller performs evidence validation outside the response parser. |
+| `test-only` | A change to the review tests should use zero documentation calls. |
 | `debug-gate` | Maintenance `1b2ff6e`. README line 43 is correct because the parent gates captured stderr on debug. |
 | `privacy` | Synthetic security change exposing an email address in a public log. |
 | `redacted` | Same example logging a constant placeholder. No issue expected. |

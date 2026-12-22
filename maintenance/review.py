@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 from itertools import groupby
 
-from maintenance.diffs import Hunk, HUNK, MAX_CHUNK_CHARS
+from maintenance import selection
+from maintenance.diffs import Hunk, HUNK, MAX_CHUNK_CHARS, MAX_FILE_BYTES
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,20 @@ def _functions(source, hunks, limit):
 
 def plan(git, calls, review, settings, left):
     """Keep docstrings and Markdown in the same checkpoint, with distinct units."""
+    if review.get("select"):
+        kept = []
+        for (commit, path), chunks in groupby(calls, key=lambda x: x[:2]):
+            chunks = list(chunks)
+            reason = selection.skip(git, commit, path, [h for c in chunks for h in c[2]],
+                                    review.get("sections"), settings.get("max_file_bytes", MAX_FILE_BYTES))
+            if reason:
+                left.append((reason, path))
+            else:
+                kept.extend(chunks)
+        calls = kept
+    if review.get("group_security"):
+        yield from selection.groups(calls, min(settings.get("max_chunk_chars", MAX_CHUNK_CHARS), 16000))
+        return
     for (commit, path), parts in groupby(calls, key=lambda x: x[:2]):
         parts = list(parts)
         if review.get("docstrings") and path.endswith(".py") and not any(
@@ -108,7 +123,7 @@ def plan(git, calls, review, settings, left):
             yield sha, file, group, part, None
 
 
-def sections(text, path, hunks):
+def sections(text, path, hunks, selective=False):
     """Match distinctive identifiers on changed lines. Preserve broad coverage on weak matches."""
     lines = text.splitlines()
     offsets = [0] + [i for i, line in enumerate(lines) if i and re.match(r"^#{1,6}\s", line)] + [len(lines)]
@@ -128,7 +143,9 @@ def sections(text, path, hunks):
         block = "\n".join(lines[start:end]).lower()
         if tokens.intersection(re.findall(r"--[\w-]+|[\w./-]+|\w+", block)) or path.lower() in block:
             selected.update((n + 1, lines[n]) for n in range(start, end))
-    return selected or dict(enumerate(lines, 1))
+    if selected or (selective and not selection.public_change(path, hunks)):
+        return selected
+    return dict(enumerate(lines, 1))
 
 
 def links(calls):
@@ -155,9 +172,11 @@ def support(index, commit, path, diff, limit):
     return None
 
 
-def validate(entries, refs, path, hunks, review, target, require):
+def validate(entries, refs, path, hunks, review, target, require, others=()):
     """Check that the reported claim and the change cited as evidence were both sent."""
     changes = {(path, side, n) for side, n in changed(hunks)}
+    for file, group in others:
+        changes.update((file, side, n) for side, n in changed(group))
     accepted = []
     for entry in entries:
         citation = entry["file"], entry["side"], entry["line"]

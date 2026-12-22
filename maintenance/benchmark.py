@@ -5,6 +5,7 @@ import json
 import os
 import time
 import sys
+from types import SimpleNamespace
 from contextlib import redirect_stderr
 from pathlib import Path
 
@@ -18,7 +19,18 @@ from maintenance.steps import UnitError
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLE = "src/episerve_specs/specs/fdo/table_schema.py"
+REVIEW_COMMIT = "56b2ee00ba1700f9a66fad6377061b07302eb81f"
+FALSE_ALARMS = {
+    "debug-gate": {43},
+    "timeout-maximum": {52},
+    "baseline-default": {125, 136},
+    "validation-elsewhere": {50},
+}
 CASES = {
+    "timeout-maximum": (REVIEW_COMMIT, "checks/code.py", set()),
+    "baseline-default": (REVIEW_COMMIT, "maintenance/benchmark.py", set()),
+    "validation-elsewhere": (REVIEW_COMMIT, "maintenance/llm.py", set()),
+    "test-only": (REVIEW_COMMIT, "tests/test_review_strategy.py", set()),
     "missing-fields": ("092b548e2fb35f20c6006032bb1514be3699a79b", TABLE, {80}),
     "empty-columns": ("33f24560b53eb22563c9f4b6bb8ec362e381c6a1", TABLE, {88}),
     "debug-gate": ("1b2ff6ebb05fc86da6e0b60ed08ff5fb817a1744", "maintenance/llm.py", set()),
@@ -37,6 +49,10 @@ def prepare(case, specs, cfg):
         diff = ("diff --git a/events.py b/events.py\n@@ -1,2 +1,3 @@\n"
                 " def notify(patient_email):\n     send_notification(patient_email)\n"
                 f"+    public_activity_log.write({value})\n")
+        current = "\n".join(line[1:] for line in diff.splitlines()[2:])
+        git = SimpleNamespace(is_merge=lambda _: False, parent=lambda _: "before",
+                              size=lambda *a: None, deadline=time.monotonic() + 3600,
+                              show=lambda *a: current)
         calls = [(sha, path, parse(diff)[0].hunks, "")]
     else:
         changes = code._changes(git, git.parent(sha), sha, None)
@@ -44,7 +60,9 @@ def prepare(case, specs, cfg):
         calls = [c for c in calls if c[1] == path]
         if not calls:
             raise ValueError(f"{case} unavailable: {left}")
-    return git, name, list(review.plan(git, calls, spec, cfg, []))
+    left = []
+    units = list(review.plan(git, calls, spec, cfg, left))
+    return git, name, units
 
 
 def measure(case, specs, cfg, key):
@@ -70,11 +88,13 @@ def measure(case, specs, cfg, key):
     return dict(case=case, review=name, units=len(units), calls=calls[0], failures=failures,
                 missed=int(bool(expected) and not hits),
                 known_false_positives=sum(
-                    (case == "debug-gate" and f.subject.endswith(" README.md:43")) or case == "redacted"
+                    any(f.subject.endswith(f" README.md:{line}") for line in FALSE_ALARMS.get(case, ()))
+                    or case == "redacted"
                     for f in findings),
                 seconds=round(elapsed, 2), expected=int(bool(expected)), matched=int(bool(hits)),
                 unmatched=len(findings) - int(bool(hits)), withheld=withheld,
-                fallback=sum(m["without_thinking"] for m in metrics), requests=metrics,
+                fallback=sum(m["without_thinking"] and not m.get("verification") for m in metrics),
+                verification_calls=sum(bool(m.get("verification")) for m in metrics), requests=metrics,
                 findings=[f.to_dict() for f in clean])
 
 
@@ -85,7 +105,7 @@ def summary(rows):
         totals = {k: sum(row[k] for row in group) for k in (
             "expected", "matched", "missed", "unmatched", "known_false_positives", "failures",
             "units", "calls", "fallback")}
-        totals.update(review=name, cases=len(group), seconds=round(sum(r["seconds"] for r in group), 2),
+        totals.update(verification_calls=sum(r.get("verification_calls", 0) for r in group), review=name, cases=len(group), seconds=round(sum(r["seconds"] for r in group), 2),
                       requests_without_usage=sum(m["completion_tokens"] is None for m in requests))
         for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens"):
             totals[key] = sum(m[key] or 0 for m in requests)
@@ -102,11 +122,12 @@ def main():
     args = parser.parse_args()
     cfg = load_config(ROOT / "config.yaml").settings("code.llm_review")
     if args.baseline:
-        cfg.update(stream=False, temperature=0, require_evidence=False)
+        cfg.update(stream=False, temperature=0, require_evidence=False, verify_findings=False)
         cfg["reviews"]["documentation"] = dict(context=["README.md", "CLAUDE.md"], question=(
             "Is the documentation in the repository (README, CLAUDE.md, docstrings) still correct "
             "after this change? Name each statement the change makes wrong."))
-        cfg["reviews"]["security"]["question"] = cfg["reviews"]["security"]["question"].split("?")[0] + "?"
+        cfg["reviews"]["security"] = dict(question="Does this change add a security problem, such as a "
+                                                 "missing login check, injection, or data exposed publicly?")
     if args.temperature is not None:
         cfg["temperature"] = args.temperature
     key = os.environ.pop(cfg.get("key_env", "ZIB_API_KEY"), "")
