@@ -64,3 +64,9 @@ def test_the_repository_config_of_both_code_checks_is_the_same():
     assert c.enabled("code.secrets") and c.enabled("code.dependencies")
     assert review["reviews"]["documentation"]["context"] == ["README.md", "CLAUDE.md"]
     assert "*.key" in review["exclude"] and len(c.settings("code.dependencies")["flow_images"]) == 7
+
+
+def test_the_security_review_keeps_sensitive_test_files():
+    reviews = load_config(ROOT / "config.yaml").settings("code.llm_review")["reviews"]
+    assert not reviews["security"].get("production_only")
+    assert reviews["bugs"]["production_only"]

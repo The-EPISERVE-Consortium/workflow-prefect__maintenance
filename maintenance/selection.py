@@ -47,6 +47,7 @@ def skip(git, commit, path, hunks, docs, limit, *, production_only=False):
     lower = path.lower()
     if lower.endswith((".min.js", ".min.css", ".map", "_pb2.py", ".generated.ts")):
         return "generated file"
+    # production_only is set for the bugs review only; security keeps sensitive tests.
     if TEST.search(path) and (docs or production_only or not SENSITIVE.search(path + "\n" + "\n".join(edits(hunks)))):
         return "test file outside review scope"
     if lower.endswith((".md", ".rst", ".txt")) and not docs:
