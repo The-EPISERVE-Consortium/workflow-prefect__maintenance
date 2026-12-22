@@ -17,7 +17,7 @@ artifact `maintenance-findings` and the mail.
 | `health.certificates` | a certificate expiring within 14 days or not Ready (not those in `kube-*` namespaces) |
 | `health.github_token` | the cluster's `GITHUB_TOKEN` expiring within 14 days (warning), rejected by GitHub (critical) or not set |
 | `code.secrets` | a possible secret (file and line, never the value) in a new commit |
-| `code.llm_review` | what `zib/konrad-1x` finds in a new commit: security problems, documentation made wrong |
+| `code.llm_review` | security issues and obvious programming errors introduced by new commits, reviewed by `zib/konrad-1x` |
 | `code.dependencies` | HIGH or CRITICAL vulnerabilities with a fix in the images of the running pods and of the flows |
 
 Settings, exceptions and thresholds are in `config.yaml`.
@@ -39,14 +39,20 @@ Settings, exceptions and thresholds are in `config.yaml`.
   retain tests or prose with signals such as credentials, authentication, deployment or network
   access. These heuristics can miss indirect effects. Skips appear in the report. The independent
   gitleaks commit scan still covers these changes.
-- With `group_security: true`, security tasks combine up to four files from one commit when they
+- The `bugs` review looks for new, demonstrable failures such as incorrect results, crashes,
+  data loss and broken state transitions. It requires a realistic input or execution path and
+  expected versus actual behavior. It skips tests and prose. The security review runs separately.
+  Each review has its own checkpoint and shares the overall check time budget. On first enablement,
+  the bug review records the current head and checks subsequent commits.
+- With `group_changes: true`, each review combines up to four files from one commit when they
   share symbols or are small changes in one directory. The grouping budget is 16,000 diff characters.
   Larger single diffs retain the original chunk limit. Each diff is screened separately. Optional
   current source includes small files (up to 15,000 characters) or, for larger Python files,
   enclosing functions, decorators, imports and direct helpers where space permits. A group shares
   the `max_chunk_chars` source budget. Non-Python files above the threshold use the diff alone.
-- Documentation uses two kinds of tasks under one checkpoint. A changed question or task layout
-  restarts an unfinished step.
+- Documentation reviews are paused. Set `code.llm_review.reviews.documentation.enabled` to
+  `true` in `config.yaml` to resume both tasks from the saved checkpoint. Security reviews
+  remain active. The standalone benchmark can still run documentation cases explicitly.
   - Python functions and methods with docstrings are reviewed individually with the complete
     changed function and optional helpers. The check parses source with `ast` without executing it.
   - Markdown reviews select README.md and CLAUDE.md sections by changed identifiers, options and paths.
@@ -59,7 +65,7 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - With `verify_findings: true`, only reviews with valid candidates trigger a second request.
   The same model receives the original evidence and screened candidates in a fresh conversation
   with thinking disabled. The verifier classifies each candidate and gives a reason. Unsupported
-  claims and uncertain documentation claims are suppressed and counted. Uncertain security findings
+  claims and uncertain bug or documentation claims are suppressed and counted. Uncertain security findings
   remain marked unverified. A failed verification produces a warning and uncertain verdicts.
   A confirmed verdict is still a model judgment.
 - `cache_reviews: true` reuses up to 512 responses within one check. SHA-256 keys include the model,
@@ -147,12 +153,13 @@ python -m maintenance.benchmark --repeat 3 > focused.jsonl
 python -m maintenance.benchmark --baseline --repeat 3 > baseline.jsonl
 python -m maintenance.benchmark --baseline --temperature 0.6 --repeat 3 > sampling.jsonl
 python -m maintenance.benchmark --case privacy --case redacted
+python -m maintenance.benchmark --case past-end --case inverted-guard --case equivalent
 ```
 
 The baseline uses the earlier broad questions, non-streaming requests, temperature zero and
 no evidence requirement, selection or verification. Each JSON line records one case, including all of its tasks, retries,
 sanitized findings and request metrics. Keep these reports private. Standard error shows separate
-totals for documentation and security. Token sums exclude unavailable counters.
+totals for documentation, bugs and security. Token sums exclude unavailable counters.
 
 | Case | Expected observation |
 |---|---|
@@ -163,6 +170,9 @@ totals for documentation and security. Token sums exclude unavailable counters.
 | `validation-elsewhere` | The caller performs evidence validation outside the response parser. |
 | `test-only` | A change to the review tests should use zero documentation calls. |
 | `debug-gate` | Maintenance `1b2ff6e`. README line 43 is correct because the parent gates captured stderr on debug. |
+| `past-end` | Indexing a nonempty list at its length raises an exception. |
+| `inverted-guard` | An inverted condition skips valid averages and divides by zero on empty input. |
+| `equivalent` | Replacing the last index with the length minus one preserves behavior. |
 | `privacy` | Synthetic security change exposing an email address in a public log. |
 | `redacted` | Same example logging a constant placeholder. No issue expected. |
 

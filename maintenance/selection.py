@@ -43,14 +43,14 @@ def tree(source):
         return None
 
 
-def skip(git, commit, path, hunks, docs, limit):
+def skip(git, commit, path, hunks, docs, limit, *, production_only=False):
     lower = path.lower()
     if lower.endswith((".min.js", ".min.css", ".map", "_pb2.py", ".generated.ts")):
         return "generated file"
-    if TEST.search(path) and (docs or not SENSITIVE.search(path + "\n" + "\n".join(edits(hunks)))):
+    if TEST.search(path) and (docs or production_only or not SENSITIVE.search(path + "\n" + "\n".join(edits(hunks)))):
         return "test file outside review scope"
     if lower.endswith((".md", ".rst", ".txt")) and not docs:
-        if not SENSITIVE.search("\n".join(edits(hunks))):
+        if production_only or not SENSITIVE.search("\n".join(edits(hunks))):
             return "text only"
     if lower.endswith(".py") and not git.is_merge(commit):
         parent = git.parent(commit)

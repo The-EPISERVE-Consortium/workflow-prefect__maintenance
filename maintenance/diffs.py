@@ -117,5 +117,7 @@ def excluded(path: str, patterns: list) -> bool:
 def fingerprint(settings: dict, review: dict) -> str:
     shaping = [settings.get("max_file_bytes", MAX_FILE_BYTES), settings.get("max_chunk_chars", MAX_CHUNK_CHARS),
                settings.get("exclude", []), review["question"], review.get("context", []), review.get("docstrings"),
-               review.get("sections"), review.get("select"), review.get("group_security")]
+               review.get("sections"), review.get("select"), review.get("group_changes", review.get("group_security"))]
+    if review.get("production_only"):
+        shaping.append("production_only")
     return sha1(json.dumps(shaping).encode()).hexdigest()[:8]

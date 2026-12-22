@@ -47,7 +47,7 @@ code:
     reviews:                         # a further review of the same commits is one more entry here
       security:
         select: true
-        group_security: true
+        group_changes: true
         question: >-
           Evaluate only newly introduced or worsened security issues in these changes.
           DIFF blocks belong to the same commit. FILE blocks show current code.
@@ -56,7 +56,24 @@ code:
           path to harm supported by the code, accounting for visible protections.
           Skip recommendations, pre-existing problems and guesses about unseen code.
           If no concrete issue is established, return an empty findings list.
+      bugs:
+        select: true
+        group_changes: true
+        production_only: true
+        confirmed_only: true
+        question: >-
+          Find only obvious programming errors or logical bugs introduced or worsened by this change.
+          DIFF blocks belong to one commit. FILE blocks show current code.
+          Check for incorrect conditions or boundaries, wrong calculations or return values,
+          broken error handling, crashes, data loss and incorrect state updates.
+          For both reference and evidence, copy the SAME ID of the responsible + or - line
+          from DIFF. Never cite FILE lines. Give a realistic supported input or
+          execution path, the expected result established by the visible code, and the actual
+          failure. A behavior change alone is insufficient. Skip security issues, documentation,
+          style, missing tests, speculative risks and pre-existing bugs.
+          Return an empty findings list unless the failure follows directly from the evidence.
       documentation:
+        enabled: false  # Pause docstrings, README.md and CLAUDE.md together.
         select: true
         question: >-
           Which current Markdown claims does this change directly contradict in a

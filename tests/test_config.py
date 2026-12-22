@@ -60,6 +60,7 @@ def test_the_repository_config_of_both_code_checks_is_the_same():
     assert secrets["repositories"] == review["repositories"]
     assert sorted(secrets["repositories"]["forks"]) == [
         "ckanext-parquet", "episerve_doip_server", "epiworldjs", "matsim-episim"]
-    assert list(review["reviews"]) == ["security", "documentation"]
+    assert [name for name, spec in review["reviews"].items() if spec.get("enabled", True)] == ["security", "bugs"]
+    assert c.enabled("code.secrets") and c.enabled("code.dependencies")
     assert review["reviews"]["documentation"]["context"] == ["README.md", "CLAUDE.md"]
     assert "*.key" in review["exclude"] and len(c.settings("code.dependencies")["flow_images"]) == 7

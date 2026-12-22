@@ -98,13 +98,14 @@ def plan(git, calls, review, settings, left):
         for (commit, path), chunks in groupby(calls, key=lambda x: x[:2]):
             chunks = list(chunks)
             reason = selection.skip(git, commit, path, [h for c in chunks for h in c[2]],
-                                    review.get("sections"), settings.get("max_file_bytes", MAX_FILE_BYTES))
+                                    review.get("sections"), settings.get("max_file_bytes", MAX_FILE_BYTES),
+                                    production_only=review.get("production_only", False))
             if reason:
                 left.append((reason, path))
             else:
                 kept.extend(chunks)
         calls = kept
-    if review.get("group_security"):
+    if review.get("group_changes", review.get("group_security")):
         yield from selection.groups(calls, min(settings.get("max_chunk_chars", MAX_CHUNK_CHARS), 16000))
         return
     for (commit, path), parts in groupby(calls, key=lambda x: x[:2]):

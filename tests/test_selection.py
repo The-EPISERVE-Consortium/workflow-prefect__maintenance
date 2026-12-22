@@ -103,3 +103,39 @@ def test_candidates_cannot_bypass_screening(monkeypatch):
     monkeypatch.setattr(llm, "screen", lambda *a: False)
     with pytest.raises(UnitError, match="possible secret"):
         verification.verify([dict(reference="L1", reason="secret")], [], pytest.fail, 10)
+
+
+def test_bug_review_skips_prose_and_tests_even_with_security_keywords():
+    for path in ("README.md", "tests/test_login.py"):
+        assert selection.skip(None, "sha", path, change(path, "login(user)"), False, 100,
+                              production_only=True)
+
+
+@pytest.mark.parametrize("status", ["confirmed", "uncertain", "unsupported"])
+def test_bug_review_requires_verified_changed_line(monkeypatch, status):
+    from maintenance import benchmark
+
+    cfg = benchmark.load_config(benchmark.ROOT / "config.yaml").settings("code.llm_review")
+    git, name, units = benchmark.prepare("past-end", None, cfg)
+    assert name == "bugs" and len(units) == 1
+    commit, path, group, _, target = units[0]
+    requests = []
+
+    def ask(url, key, model, messages, *args, **kwargs):
+        requests.append(messages)
+        if kwargs.get("verifying"):
+            return json.dumps({"verdicts": [dict(id=1, status=status, reason="L5 indexes past the end")]})
+        assert "[L5] +    return values[len(values)]" in messages[1]["content"]
+        assert "<<<FILE stats.py" in messages[1]["content"]
+        finding = dict(reference="L5", evidence="L5", reason="last([1]) raises IndexError", severity="high")
+        return json.dumps({"findings": [finding, dict(finding, evidence="L1")]})
+
+    monkeypatch.setattr(llm, "ask", ask)
+    monkeypatch.setattr(llm, "screen", lambda *a: True)
+    results = list(code._review(git, "repo", name, cfg["reviews"][name], cfg, "key", commit, commit,
+                                path, group, set(), code._noter("review_problems"), [0], target))
+    findings = [f for f in results if f.check == "llm_review.bugs"]
+    assert len(requests) == 2 and len(findings) == int(status == "confirmed")
+    if findings:
+        assert findings[0].subject.endswith("stats.py:new4")
+        assert findings[0].details[-1]["verification"] == "confirmed"

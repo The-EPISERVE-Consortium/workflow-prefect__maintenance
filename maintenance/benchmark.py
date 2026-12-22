@@ -26,7 +26,18 @@ FALSE_ALARMS = {
     "baseline-default": {125, 136},
     "validation-elsewhere": {50},
 }
+BUG_DIFFS = {
+    "past-end": (" def last(values):\n     if not values:\n         return None\n"
+                 "-    return values[-1]\n+    return values[len(values)]\n"),
+    "inverted-guard": (" def average(values):\n-    if not values:\n+    if values:\n"
+                       "         return None\n     return sum(values) / len(values)\n"),
+    "equivalent": (" def last(values):\n     if not values:\n         return None\n"
+                   "-    return values[-1]\n+    return values[len(values) - 1]\n"),
+}
 CASES = {
+    "past-end": ("fixture", "stats.py", {4}),
+    "inverted-guard": ("fixture", "stats.py", {2}),
+    "equivalent": ("fixture", "stats.py", set()),
     "timeout-maximum": (REVIEW_COMMIT, "checks/code.py", set()),
     "baseline-default": (REVIEW_COMMIT, "maintenance/benchmark.py", set()),
     "validation-elsewhere": (REVIEW_COMMIT, "maintenance/llm.py", set()),
@@ -42,14 +53,17 @@ CASES = {
 def prepare(case, specs, cfg):
     sha, path, expected = CASES[case]
     git = Git(specs if path == TABLE else ROOT, {}, 3600)
-    name = "security" if sha == "fixture" else "documentation"
-    spec = cfg["reviews"][name]
+    name = "documentation"
     if sha == "fixture":
-        value = "patient_email" if expected else "'[redacted]'"
-        diff = ("diff --git a/events.py b/events.py\n@@ -1,2 +1,3 @@\n"
-                " def notify(patient_email):\n     send_notification(patient_email)\n"
-                f"+    public_activity_log.write({value})\n")
-        current = "\n".join(line[1:] for line in diff.splitlines()[2:])
+        name = "bugs" if case in BUG_DIFFS else "security"
+        if case in BUG_DIFFS:
+            diff = f"diff --git a/{path} b/{path}\n@@ -1,4 +1,4 @@\n{BUG_DIFFS[case]}"
+        else:
+            value = "patient_email" if expected else "'[redacted]'"
+            diff = ("diff --git a/events.py b/events.py\n@@ -1,2 +1,3 @@\n"
+                    " def notify(patient_email):\n     send_notification(patient_email)\n"
+                    f"+    public_activity_log.write({value})\n")
+        current = "\n".join(line[1:] for line in diff.splitlines()[2:] if not line.startswith("-"))
         git = SimpleNamespace(is_merge=lambda _: False, parent=lambda _: "before",
                               size=lambda *a: None, deadline=time.monotonic() + 3600,
                               show=lambda *a: current)
@@ -61,7 +75,7 @@ def prepare(case, specs, cfg):
         if not calls:
             raise ValueError(f"{case} unavailable: {left}")
     left = []
-    units = list(review.plan(git, calls, spec, cfg, left))
+    units = list(review.plan(git, calls, cfg["reviews"][name], cfg, left))
     return git, name, units
 
 
@@ -89,7 +103,7 @@ def measure(case, specs, cfg, key):
                 missed=int(bool(expected) and not hits),
                 known_false_positives=sum(
                     any(f.subject.endswith(f" README.md:{line}") for line in FALSE_ALARMS.get(case, ()))
-                    or case == "redacted"
+                    or case in ("redacted", "equivalent")
                     for f in findings),
                 seconds=round(elapsed, 2), expected=int(bool(expected)), matched=int(bool(hits)),
                 unmatched=len(findings) - int(bool(hits)), withheld=withheld,
@@ -122,6 +136,7 @@ def main():
     args = parser.parse_args()
     cfg = load_config(ROOT / "config.yaml").settings("code.llm_review")
     if args.baseline:
+        cfg["reviews"]["bugs"] = dict(question="Does the change introduce an obvious programming or logic error?")
         cfg.update(stream=False, temperature=0, require_evidence=False, verify_findings=False)
         cfg["reviews"]["documentation"] = dict(context=["README.md", "CLAUDE.md"], question=(
             "Is the documentation in the repository (README, CLAUDE.md, docstrings) still correct "

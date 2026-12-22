@@ -317,3 +317,19 @@ def test_docstring_and_markdown_resume_independently(tmp_path, monkeypatch):
     second = world.run(states(first)[-1], settings)
     assert prompts[2] == prompts[3] and prompts[3].startswith("Markdown")
     assert len(prompts) == 4 and ItemDone(ITEM, True) in second
+
+
+def test_paused_documentation_is_not_scheduled_or_reported_missing(tmp_path, monkeypatch):
+    from maintenance.nightly import _absent
+    from maintenance.runner import CheckResult
+
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": 'def f():\n    """Return one."""\n    return 2\n'})
+    settings = dict(SETTINGS, reviews={**SETTINGS["reviews"], "documentation": {
+        "enabled": False, "question": "Docs?", "docstrings": "Check function"}})
+    items = world.run(settings=settings)
+    assert Items((ITEM,)) in items and world.diffed() == ["a.py"]
+    paused = "repo:documentation"
+    records = {item_mark(paused): {"item": paused, "state": world.state(world.start)}}
+    result = CheckResult("code.llm_review", item_names=[ITEM])
+    assert _absent("code.llm_review", result, records, None, 1, {"documentation"}) == ({}, [], set())

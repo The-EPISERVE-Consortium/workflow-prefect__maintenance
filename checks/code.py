@@ -198,9 +198,9 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             target=None, deadline=None, seen=None, links=None, cache=None):
     """Run one review unit, screening every input before the initial call and any retries."""
     screen_timeout = settings.get("screen_timeout_seconds", SCREEN_TIMEOUT)
-    security = isinstance(target, selection.Batch)
+    grouped = isinstance(target, selection.Batch)
     groups = [(path, hunks)]
-    if security:
+    if grouped:
         groups.extend(target.others)
         target = None
     screened = []
@@ -230,7 +230,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             context[file] = text
     question = review["question"]
     optional = {}
-    if security:
+    if grouped:
         limit = settings.get("max_chunk_chars", MAX_CHUNK_CHARS)
         for file, group in screened:
             source = git.show(commit, file)
@@ -334,8 +334,9 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
             yield note("warning", f"{repository}:{name}", f"verification unavailable ({exc}): {where}")
             verdicts = [("uncertain", "Verification unavailable")] * len(accepted)
         retained = []
+        confirmed_only = review.get("confirmed_only", review.get("sections", False))
         for entry, (status, explanation) in zip(accepted, verdicts, strict=True):
-            if status == "unsupported" or (status == "uncertain" and review.get("sections")):
+            if status == "unsupported" or (status == "uncertain" and confirmed_only):
                 continue
             entry["verdict"] = {"verification": status, "explanation": _quoted(explanation)}
             retained.append(entry)
@@ -377,7 +378,7 @@ def llm_review(ctx, settings, cursor):
         yield note("warning", key_env, f"{key_env} is not set in the flow run")
         return
     found = {r.name: r for r in repositories(ctx.github, settings.get("repositories", {}))}
-    configured = settings.get("reviews", {})
+    configured = {name: spec for name, spec in settings.get("reviews", {}).items() if spec.get("enabled", True)}
     items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(configured)]
     attempts = 1 if settings.get("reasoning_effort") == "none" else 2
     files = max((1 + len(review.get("context", [])) + bool(review.get("sections"))

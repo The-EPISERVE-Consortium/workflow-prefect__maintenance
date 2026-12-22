@@ -98,7 +98,7 @@ def _item_findings(result, sanitizer) -> tuple:
     return findings, tested, hidden
 
 
-def _absent(key, result, records, sanitizer, now) -> tuple:
+def _absent(key, result, records, sanitizer, now, paused_reviews=()) -> tuple:
     """Records of items no longer listed: (new records by mark, findings, marks whose finding is clean)."""
     changed, findings, shown = {}, [], set()
     if result.item_names is None:  # the listing did not get that far
@@ -106,6 +106,8 @@ def _absent(key, result, records, sanitizer, now) -> tuple:
     listed = {item_mark(name) for name in result.item_names}
     spec = REGISTRY[key]
     for mark, record in records.items():
+        if paused_reviews and record["item"].rsplit(":", 1)[-1] in paused_reviews:
+            continue  # Paused reviews retain their checkpoints without a disappearance alert.
         if not record.get("state"):
             continue  # no checkpoint to keep: an image that was replaced, say
         if mark in listed:
@@ -155,7 +157,9 @@ def nightly(config, deps: Deps) -> None:
         listed[key] = deps.sanitizer.tested(result.tested)
         if "items" in REGISTRY[key].needs:
             found, tested, hidden_items = _item_findings(result, deps.sanitizer)
-            absent, gone, shown = _absent(key, result, cursors[key]["items"], deps.sanitizer, now)
+            reviews = config.settings(key).get("reviews", {}) if key == "code.llm_review" else {}
+            paused = {name for name, spec in reviews.items() if not spec.get("enabled", True)}
+            absent, gone, shown = _absent(key, result, cursors[key]["items"], deps.sanitizer, now, paused)
             cleaned, hidden = cleaned + found + gone, hidden or bool(hidden_items)
             listed[key] += tested
             items[key] = (absent, shown, hidden_items)
