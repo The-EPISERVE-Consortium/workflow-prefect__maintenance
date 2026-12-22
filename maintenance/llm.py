@@ -98,11 +98,15 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
         choice = data["choices"][0]
         if not isinstance(choice, dict):
             raise ValueError
-        if choice.get("finish_reason") == "length":
+        # Some streams end with "stop" and an empty answer after exhausting the output budget.
+        completion = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        message = choice.get("message") or {}
+        content = message.get("content")
+        empty = content is None or (isinstance(content, str) and not content.strip())
+        if choice.get("finish_reason") == "length" or (empty and completion == max_tokens):
             outcome = "length"
             raise CutOff("model answer cut off at the token limit")
-        content = choice["message"]["content"]
-        if not isinstance(content, str) or not content:
+        if not isinstance(content, str) or empty:
             raise ValueError("empty")
         outcome = "answered"
     except streaming.Repetition:

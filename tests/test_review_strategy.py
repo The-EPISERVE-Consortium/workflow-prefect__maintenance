@@ -211,3 +211,12 @@ def test_benchmark_counts_unavailable_usage_and_separates_categories():
     totals = list(benchmark.summary([dict(row, review="security"), dict(row, review="documentation")]))
     assert [r["review"] for r in totals] == ["documentation", "security"]
     assert totals[0]["requests_without_usage"] == 1 and totals[1]["calls"] == 1
+
+
+@pytest.mark.parametrize("used,expected", [(16000, llm.CutOff), (100, UnitError)])
+def test_empty_stream_with_stop_only_triggers_fallback_at_limit(monkeypatch, used, expected):
+    reply = Response([delta(finish="stop"), {"choices": [], "usage": {"completion_tokens": used}}])
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: reply)
+    with pytest.raises(UnitError) as error:
+        llm.ask("url", "key", "model", [], 10, max_tokens=16000, stream=True)
+    assert type(error.value) is expected
