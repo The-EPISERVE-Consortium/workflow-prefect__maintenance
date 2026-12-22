@@ -5,7 +5,9 @@ import sys
 import time
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
+from maintenance import streaming
 from maintenance.sanitize import SanitizeError, gitleaks_found
 from maintenance.steps import UnitError
 
@@ -31,7 +33,7 @@ def screen(text: str, timeout: int) -> bool:
         raise UnitError(f"screening failed: {exc}") from None
 
 
-def prompt(question: str, path: str, hunks: list, context: dict) -> tuple:
+def prompt(question: str, path: str, hunks: list, context: dict, evidence=False) -> tuple:
     references = {}
 
     def label(file, side, line):
@@ -47,9 +49,19 @@ def prompt(question: str, path: str, hunks: list, context: dict) -> tuple:
     blocks.append("DIFF>>>")
     for file, text in context.items():
         blocks.append(f"<<<FILE {file}")
-        blocks.extend(label(file, "file", n) + line for n, line in enumerate(text.splitlines(), 1))
+        lines = text.items() if isinstance(text, dict) else enumerate(text.splitlines(), 1)
+        previous = 0
+        for n, line in lines:
+            if previous and n != previous + 1:
+                blocks.append("[...]")
+            blocks.append(label(file, "file", n) + line)
+            previous = n
         blocks.append("FILE>>>")
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n".join(blocks)}]
+    system = SYSTEM
+    if evidence:
+        system = system.replace('"reference": "L1"', '"reference": "L1", "evidence": "L2"')
+        system += "\nFor evidence cite a changed + or - line of the DIFF by ID. Use only visible facts."
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": "\n".join(blocks)}]
     return messages, references
 
 
@@ -62,16 +74,26 @@ class CutOff(UnitError):
 
 
 def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens: int = MAX_TOKENS,
-        effort: str | None = None) -> str:
+        effort: str | None = None, *, temperature=0, stream=False, repeat_words=512) -> str:
     started = time.monotonic()
     usage, outcome = {}, "error"
     try:
-        body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+        body = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
         if effort:  # "none" switches the model's thinking off
             body["reasoning_effort"] = effort
-        reply = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=timeout, json=body)
-        reply.raise_for_status()
-        data = reply.json()
+        headers = {"Authorization": f"Bearer {key}"}
+        if stream:
+            body.update(stream=True, stream_options={"include_usage": True})
+            with requests.post(url, headers=headers, timeout=timeout, json=body, stream=True) as reply:
+                reply.raise_for_status()
+                if "application/json" in reply.headers.get("Content-Type", ""):
+                    data = reply.json()
+                else:
+                    data = streaming.read(reply, started + timeout, repeat_words)
+        else:
+            reply = requests.post(url, headers=headers, timeout=timeout, json=body)
+            reply.raise_for_status()
+            data = reply.json()
         usage = data.get("usage") if isinstance(data, dict) else None
         choice = data["choices"][0]
         if not isinstance(choice, dict):
@@ -83,10 +105,19 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
         if not isinstance(content, str) or not content:
             raise ValueError("empty")
         outcome = "answered"
+    except streaming.Repetition:
+        outcome = "repetition"
+        raise
+    except requests.ConnectionError as exc:
+        # requests wraps urllib3 read timeouts raised while consuming iter_lines.
+        if not any(isinstance(arg, ReadTimeoutError) for arg in exc.args):
+            raise UnitError(f"model call failed: {type(exc).__name__}") from None
+        outcome = "read_timeout"
+        raise ReadTimeout("model read timed out") from None
     except requests.ReadTimeout:
         outcome = "read_timeout"
         raise ReadTimeout("model read timed out") from None
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise UnitError(f"model call failed: {type(exc).__name__}") from None
     finally:
         _log_usage(usage, outcome, effort == "none", time.monotonic() - started)
@@ -131,5 +162,7 @@ def validate(found: list, references: dict) -> tuple:
     for entry in found:
         if entry["reference"] in references:
             path, side, line = references[entry["reference"]]
-            kept.append(dict(entry, file=path, side=side, line=line))
+            result = dict(entry, file=path, side=side, line=line)
+            result.pop("location", None)
+            kept.append(result)
     return kept, len(found) - len(kept)

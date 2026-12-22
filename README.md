@@ -29,17 +29,35 @@ Settings, exceptions and thresholds are in `config.yaml`.
 - `secrets` and `llm_review` go along the first-parent commits of the default branch from a checkpoint.
   A first run sets the checkpoint to the head and reviews nothing; a run takes at most 50 commits per
   repository. A step too large for one night continues the next one.
-- A unit (a commit to scan, one model call, listing the units of a step) that fails on 3 nights is reported
+- A unit (a commit to scan, one review task, listing the units of a step) that fails on 3 nights is reported
   as not checked and passed.
 - A checkpoint is given up only when the server says it no longer has the commit; a fetch that fails for
   any other reason keeps it. A repository counts as successfully checked only when no new commit is left.
   What is not reviewed (excluded path, binary, too large, possible secret) is listed.
-- Each review labels diff and context lines with IDs such as `[L1]`. The model cites an ID and Python
-  resolves it to a file, side and line number. Unknown IDs are dropped and counted.
-- Each request allows `max_tokens` (16 000 including thinking) and a read timeout of `model_timeout_seconds`
-  (300 seconds). After a token cutoff or read timeout the workflow retries once with thinking disabled,
-  unless `reasoning_effort: none` is already set. The mail flags fallback reviews as "reviewed without thinking"
-  and `findings.json` marks their findings with `without_thinking`. Failed retries follow the three-night rule.
+- Security reviews use one file diff or part per task. The documentation checkpoint tracks two
+  kinds of task separately within each commit. When a question or task layout changes, only an
+  unfinished step restarts.
+  - For Python, the check parses the committed source with `ast` and reviews each changed function
+    or method with a docstring. It includes the complete function and, where space permits, local
+    helpers called directly. It never imports or executes repository code. Files that cannot be parsed
+    and functions above the size limit are reported.
+  - A separate review compares the diff with sections of README.md and CLAUDE.md selected by changed
+    identifiers, options and filenames. Without a match the whole eligible document is used. A matching
+    section can miss an indirectly related claim. The check can include one related Python definition
+    from another changed file in the same commit. Context selection is heuristic.
+- All code and context go through gitleaks before transmission. Each line has an ID such as `[L1]`.
+  With `require_evidence: true`, the model must cite both the claim (or security issue) and a changed
+  line. Invalid citations are counted and dropped. The evidence location goes in `findings.json`.
+  Citation checks establish that lines exist, not whether the model's interpretation is correct.
+- Each request allows `max_tokens` (16 000 including thinking) and `model_timeout_seconds` (300 s).
+  The configured temperature is 0.6. With `stream: true`, the check closes a stream after
+  `repeat_words` (512) words of consecutive previously seen 40-word windows in reasoning.
+  The detector keeps window hashes in memory. Set `repeat_words: 0` to disable detection.
+- After repetition, token cutoff or read timeout, a review with optional helpers can retry once
+  without them if time permits. The last fallback disables thinking, unless it was already off.
+  The mail flags fallback reviews as "reviewed without thinking" and `findings.json` marks findings
+  with `without_thinking`. Failed retries follow the three-night rule. Disconnecting the client
+  does not guarantee that the server stops generating.
 - Model call counts include retries and exclude skipped units. With `debug=True`, look for `llm_call` in the
   pod log for request duration, outcome, thinking mode and token counts. Unavailable counts are null.
   These entries omit prompts, answers and reasoning text.
@@ -100,6 +118,38 @@ K8S_API_URL=http://127.0.0.1:8765 .venv/bin/python -m maintenance.local health.b
 # code checks: GITHUB_TOKEN (and ZIB_API_KEY for the review) in the environment, gitleaks on PATH
 .venv/bin/python -m maintenance.local code.llm_review --back 3 --only episerve_specs
 ```
+
+## Review benchmark
+
+Run from a checkout with the pinned commits available and gitleaks on PATH. The command uses
+`ZIB_API_KEY` and sends screened inputs to the configured model. It does not update checkpoints,
+contact Prefect or send mail. The default specs checkout is `../episerve_specs`.
+
+```bash
+export PATH="$PWD/.venv/bin:$PATH"
+python -m maintenance.benchmark --repeat 3 > focused.jsonl
+python -m maintenance.benchmark --baseline --repeat 3 > baseline.jsonl
+python -m maintenance.benchmark --baseline --temperature 0.6 --repeat 3 > sampling.jsonl
+python -m maintenance.benchmark --case privacy --case redacted
+```
+
+The baseline uses the earlier broad questions, non-streaming requests, temperature zero and
+no evidence requirement. Each JSON line records one case, including all of its tasks, retries,
+sanitized findings and request metrics. Keep these reports private. Standard error shows separate
+totals for documentation and security. Token sums exclude unavailable counters.
+
+| Case | Expected observation |
+|---|---|
+| `missing-fields` | Specs `092b548`, table_schema.py line 80. An empty publisher schema returns None instead of delegating. |
+| `empty-columns` | Specs `33f2456`, line 88. Empty columns bypass delegation even with a usable schema. |
+| `debug-gate` | Maintenance `1b2ff6e`. README line 43 is correct because the parent gates captured stderr on debug. |
+| `privacy` | Synthetic security change exposing an email address in a public log. |
+| `redacted` | Same example logging a constant placeholder. No issue expected. |
+
+`matched` and `missed` score expected source locations. Inspect reasons to confirm the issue.
+`unmatched` counts additional findings, including any known false positives. Check those manually
+before calculating precision. Compare failures, calls, fallbacks and total seconds per case as well
+as token totals. Each real case targets one file of a commit. These cases are a small regression suite.
 
 ## Deploy
 

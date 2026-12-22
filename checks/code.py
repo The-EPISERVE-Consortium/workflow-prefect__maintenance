@@ -8,7 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from maintenance import llm
+from maintenance import llm, streaming
+from maintenance import review as reviews
 from maintenance.diffs import (MAX_CHUNK_CHARS, MAX_FILE_BYTES, excluded, fingerprint, parse, parse_combined,
                                parts)
 from maintenance.findings import SEVERITIES, Examined, Finding, Tested
@@ -193,8 +194,9 @@ def _cut(git: Git, repository: str, changes: list, settings: dict) -> tuple:
     return calls, left
 
 
-def _review(git, repository, name, review, settings, key, step, commit, path, hunks, context_missing, note, calls):
-    """One screened model call and what it found on the lines it was given."""
+def _review(git, repository, name, review, settings, key, step, commit, path, hunks, context_missing, note, calls,
+            target=None, deadline=None, seen=None, links=None):
+    """Run one review unit, screening every input before the initial call and any retries."""
     where = f"{repository}@{commit[:7]} {path}"
     screen_timeout = settings.get("screen_timeout_seconds", SCREEN_TIMEOUT)
     diff = "".join(hunk.text for hunk in hunks)
@@ -202,7 +204,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
         yield note("info", f"{repository}:{name}", f"not reviewed: possible secret in the change: {where}")
         return
     context = {}
-    for file in review.get("context", []):
+    for file in ([] if target else review.get("context", [])):
         text = git.show(step, file)
         if text is None:
             context_missing.add(file)
@@ -214,37 +216,80 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
                        f"context file left out: possible secret: {repository}@{step[:7]} {file}")
         else:
             context[file] = text
-    messages, references = llm.prompt(review["question"], path, hunks, context)
+    question = review["question"]
+    optional = {}
+    if target:
+        question = f"{review['docstrings']} Function: {target.name}."
+        if target.helpers and llm.screen("\n".join(target.helpers.values()), screen_timeout):
+            optional[path] = target.helpers
+    elif review.get("sections"):
+        if not context:
+            return
+        context = {file: reviews.sections(text, path, hunks) for file, text in context.items()}
+    if links and not optional:
+        related = reviews.support(links, commit, path, diff, settings.get("max_chunk_chars", MAX_CHUNK_CHARS) - len(diff))
+        if related and related[0] not in context and llm.screen(related[1], screen_timeout):
+            optional[related[0]] = related[2]
+    require = settings.get("require_evidence", False)
+    options = {k: settings[k] for k in ("temperature", "stream", "repeat_words") if k in settings}
+    timeout = settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
+    effort = settings.get("reasoning_effort")
+    messages, references = llm.prompt(question, path, hunks, context | optional, require)
 
-    def ask(effort):
+    def ask(mode):
+        remaining = timeout if deadline is None else min(timeout, int(deadline - time.monotonic()))
+        if remaining <= 0:
+            raise UnitError("review time budget exhausted")
         calls[0] += 1
-        return llm.ask(settings["url"], key, settings["model"], messages,
-                       settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT),
-                       settings.get("max_tokens", llm.MAX_TOKENS), effort)
+        return llm.ask(settings["url"], key, settings["model"], messages, remaining,
+                       settings.get("max_tokens", llm.MAX_TOKENS), mode, **options)
 
-    effort, without = settings.get("reasoning_effort"), []
+    without = []
+    recoverable = (llm.ReadTimeout, llm.CutOff, streaming.Repetition)
     try:
-        answer = ask(effort)
-    except (llm.CutOff, llm.ReadTimeout) as exc:
+        try:
+            answer = ask(effort)
+        except recoverable:
+            # Keep all required evidence and drop optional support on a second reasoning pass.
+            if not optional or effort == "none" or (deadline and deadline - time.monotonic() < 2 * timeout):
+                raise
+            messages, references = llm.prompt(question, path, hunks, context, require)
+            answer = ask(effort)
+    except recoverable as exc:
         if effort == "none":
             raise
-        answer = ask("none")  # a review that thought less is better than none
-        cause = "timed out" if isinstance(exc, llm.ReadTimeout) else "was cut off"
+        cause = "was cut off"
+        if isinstance(exc, llm.ReadTimeout):
+            cause = "timed out"
+        elif isinstance(exc, streaming.Repetition):
+            cause = "repeated itself"
+        answer = ask("none")
         without = [{"without_thinking": True}]
         yield replace(note("info", f"{repository}:{name}",
                            f"reviewed without thinking, the answer with thinking {cause}: {where}"),
                       details=without)
     found, dropped = llm.validate(llm.parse_answer(answer), references)
-    for entry in found:
+    accepted = reviews.validate(found, references, path, hunks, review, target, require)
+    dropped += len(found) - len(accepted)
+    for entry in accepted:
+        identity = (commit, entry["file"], entry["side"], entry["line"], entry.get("location"), entry["reason"])
+        if seen is not None:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        details = without
+        if "location" in entry:
+            file, side, number = entry["location"]
+            details = without + [{"evidence": {"file": file, "side": side, "line": number}}]
         reason = _quoted(entry["reason"])
         line = entry["line"] if entry["side"] == "file" else f"{entry['side']}{entry['line']}"
         severity, prefix = ("info", "") if entry["severity"] == "low" else ("warning", "worth a look: ")
         said = f"reviewed without thinking: model says" if without else "model says"
         yield Finding("code", f"llm_review.{name}", severity,
-                      f"{repository}@{commit[:7]} {entry['file']}:{line}", f'{prefix}{said} "{reason}"', without)
+                      f"{repository}@{commit[:7]} {entry['file']}:{line}", f'{prefix}{said} "{reason}"', details)
     if dropped:
-        yield note("info", f"{repository}:{name}",
-                   f"{dropped} findings dropped (line not in the change): {where}")
+        issue = "invalid citation or evidence" if require else "line not in the change"
+        yield note("info", f"{repository}:{name}", f"{dropped} findings dropped ({issue}): {where}")
 
 
 @check("code", "llm_review", needs=("items",))
@@ -256,10 +301,11 @@ def llm_review(ctx, settings, cursor):
         yield note("warning", key_env, f"{key_env} is not set in the flow run")
         return
     found = {r.name: r for r in repositories(ctx.github, settings.get("repositories", {}))}
-    reviews = settings.get("reviews", {})
-    items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(reviews)]
+    configured = settings.get("reviews", {})
+    items = [f"{repository}:{name}" for repository in sorted(found) for name in sorted(configured)]
     attempts = 1 if settings.get("reasoning_effort") == "none" else 2
-    files = max((1 + len(review.get("context", [])) for review in reviews.values()), default=1)
+    files = max((1 + len(review.get("context", [])) + bool(review.get("sections"))
+                 for review in configured.values()), default=1)
     stop = _stop_at(ctx, attempts * settings.get("model_timeout_seconds", llm.MODEL_TIMEOUT)
                     + files * settings.get("screen_timeout_seconds", SCREEN_TIMEOUT))
 
@@ -278,7 +324,7 @@ def llm_review(ctx, settings, cursor):
 
         def check_review(item, record):
             repository_name, name = item.rsplit(":", 1)
-            review = reviews[name]
+            review = configured[name]
             try:
                 if repository_name not in clones:
                     try:
@@ -289,17 +335,22 @@ def llm_review(ctx, settings, cursor):
                 if isinstance(clones[repository_name], GitError):
                     raise GitError(str(clones[repository_name]))
                 git, upstream = clones[repository_name]
-                missing, left_out = set(), {}
+                missing, left_out, seen, links = set(), {}, set(), {}
 
                 def units(since, step, pin):
                     calls, left_out[step] = _cut(git, repository_name, _changes(git, since, step, pin), settings)
+                    links.clear()
+                    if review.get("sections"):
+                        links.update(reviews.links(calls))
+                    planned = reviews.plan(git, calls, review, settings, left_out[step])
                     return [Unit(step, n, f"{repository_name}@{commit[:7]} {path} {part}".strip(),
-                                 (commit, path, hunks))
-                            for n, (commit, path, hunks, part) in enumerate(calls)]
+                                 (commit, path, hunks, target))
+                            for n, (commit, path, hunks, part, target) in enumerate(planned)]
 
                 def work(unit):
                     yield from _review(git, repository_name, name, review, settings, key, unit.step,
-                                       *unit.payload, missing, note, calls)
+                                       *unit.payload[:3], missing, note, calls, unit.payload[3],
+                                       ctx.deadline - 2, seen, links)
 
                 def at_step_end(since, step, pin):
                     at = f"{repository_name}@{step[:7]}"

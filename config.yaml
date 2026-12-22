@@ -36,15 +36,28 @@ code:
     repositories: *repositories
     url: https://llm.science-berlin.de/v1/chat/completions
     model: zib/konrad-1x
+    temperature: 0.6
+    stream: true
+    repeat_words: 512
+    require_evidence: true
+    max_tokens: 16000
+    model_timeout_seconds: 300
     reviews:                         # a further review of the same commits is one more entry here
       security:
         question: >-
           Does this change add a security problem, such as a missing login check, injection,
-          or data exposed publicly?
+          or data exposed publicly? Cite the changed line as reference and give a concrete impact.
       documentation:
         question: >-
-          Is the documentation in the repository (README, CLAUDE.md, docstrings) still correct
-          after this change? Name each statement the change makes wrong.
+          Which current Markdown statements are directly contradicted by this change?
+          Cite the statement as reference and give one concrete counterexample.
+          Skip omissions, pre-existing issues and assumptions about unseen callers.
+        sections: true
+        docstrings: >-
+          Check only the named function's current docstring against changed return paths,
+          parameters, exceptions and edge cases. Cite the docstring as reference.
+          Give one concrete input and actual outcome for each contradiction.
+          Ignore omissions, pre-existing issues and assumptions about unseen code.
         context: [README.md, CLAUDE.md]
     exclude: ["*.lock", package-lock.json, poetry.lock, uv.lock, "*.csv", "*.tsv", "*.parquet", "*.gz",
               "*.zip", "*.png", "*.jpg", "*.pdf", "*.wasm", ".env*", "*.pem", "*.key",

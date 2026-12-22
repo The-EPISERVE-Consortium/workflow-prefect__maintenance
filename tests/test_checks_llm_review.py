@@ -47,7 +47,7 @@ class World:
     def run(self, state=None, settings=SETTINGS):
         state = state or self.state(self.start)
         cursor = {"items": {item_mark(ITEM): {"item": ITEM, "state": state, "failed_at": None, "failures": 0}}}
-        ctx = SimpleNamespace(github=None, deadline=time.monotonic() + 300)
+        ctx = SimpleNamespace(github=None, deadline=time.monotonic() + 3600)
         return list(code.llm_review(ctx, settings, cursor))
 
     def state(self, checkpoint, step=None, position=0, fingerprint="", upstream=None):
@@ -290,3 +290,30 @@ def test_read_timeout_retries_once_and_counts_both_calls(tmp_path, monkeypatch):
     assert "timed out" in messages(items)[0]
     assert Examined("1 reviews, 2 model calls") in items
     assert ItemDone(ITEM, True) in items
+
+
+def test_docstring_and_markdown_resume_independently(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.repo.commit({"a.py": 'def f():\n    """Return one."""\n    return 2\n', "README.md": "# f\nReturns one.\n"})
+    settings = dict(SETTINGS, require_evidence=True, reviews={"security": {
+        "question": "Markdown", "sections": True, "docstrings": "Function check", "context": ["README.md"]}})
+    prompts = []
+
+    def ask(url, key, model, messages, *args):
+        prompts.append(messages[1]["content"])
+        if len(prompts) == 1:  # README.md
+            return '{"findings":[]}'
+        if len(prompts) == 2:
+            return json.dumps({"findings": [dict(finding("L2"), evidence="L3")]})
+        if len(prompts) == 3:
+            raise UnitError("failed")
+        return '{"findings":[]}'
+
+    monkeypatch.setattr(llm, "ask", ask)
+    first = world.run(settings=settings)
+    assert states(first)[-1]["position"] == 2
+    assert "Function check" in prompts[1] and "<<<FILE README.md" not in prompts[1]
+    assert reviews(first)[0].subject.endswith("a.py:new2")
+    second = world.run(states(first)[-1], settings)
+    assert prompts[2] == prompts[3] and prompts[3].startswith("Markdown")
+    assert len(prompts) == 4 and ItemDone(ITEM, True) in second
