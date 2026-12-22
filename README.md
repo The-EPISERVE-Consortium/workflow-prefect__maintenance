@@ -53,7 +53,7 @@ Settings, exceptions and thresholds are in `config.yaml`.
   The configured temperature is 0.6. With `stream: true`, the check closes a stream after
   `repeat_words` (512) words of consecutive previously seen 40-word windows in reasoning.
   The detector keeps window hashes in memory. Set `repeat_words: 0` to disable detection.
-- After repetition, token cutoff or read timeout, a review with optional helpers can retry once
+- After repetition, a reasoning-only response, token cutoff or read timeout, a review with optional helpers can retry once
   without them if time permits. The last fallback disables thinking, unless it was already off.
   The mail flags fallback reviews as "reviewed without thinking" and `findings.json` marks findings
   with `without_thinking`. Failed retries follow the three-night rule. Disconnecting the client

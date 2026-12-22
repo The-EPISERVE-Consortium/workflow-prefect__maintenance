@@ -220,3 +220,22 @@ def test_empty_stream_with_stop_only_triggers_fallback_at_limit(monkeypatch, use
     with pytest.raises(UnitError) as error:
         llm.ask("url", "key", "model", [], 10, max_tokens=16000, stream=True)
     assert type(error.value) is expected
+
+
+def test_reasoning_only_stop_below_limit_recovers(monkeypatch):
+    usage = {"completion_tokens": 12434, "completion_tokens_details": {"reasoning_tokens": 12434}}
+    replies = iter([Response([delta(finish="stop"), {"choices": [], "usage": usage}]),
+                    Response([delta('{"findings":[]}', finish="stop")])])
+    efforts = []
+
+    def post(url, **kwargs):
+        efforts.append(kwargs["json"].get("reasoning_effort"))
+        return next(replies)
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(llm, "screen", lambda *args: True)
+    notes = list(code._review(None, "repo", "security", dict(question="q"),
+                              dict(model="m", url="u", stream=True), "key", "step", "commit",
+                              "a.py", hunks("+pass"), set(), code._noter("review_problems"), [0]))
+    assert efforts == [None, "none"]
+    assert "contained only reasoning" in notes[0].message

@@ -245,7 +245,7 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
                        settings.get("max_tokens", llm.MAX_TOKENS), mode, **options)
 
     without = []
-    recoverable = (llm.ReadTimeout, llm.CutOff, streaming.Repetition)
+    recoverable = (llm.ReadTimeout, llm.CutOff, llm.ReasoningOnly, streaming.Repetition)
     try:
         try:
             answer = ask(effort)
@@ -261,6 +261,8 @@ def _review(git, repository, name, review, settings, key, step, commit, path, hu
         cause = "was cut off"
         if isinstance(exc, llm.ReadTimeout):
             cause = "timed out"
+        elif isinstance(exc, llm.ReasoningOnly):
+            cause = "contained only reasoning"
         elif isinstance(exc, streaming.Repetition):
             cause = "repeated itself"
         answer = ask("none")

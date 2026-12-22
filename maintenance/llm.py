@@ -69,6 +69,10 @@ class ReadTimeout(UnitError):
     """The service did not answer in time."""
 
 
+class ReasoningOnly(UnitError):
+    """The service stopped after thinking without producing an answer."""
+
+
 class CutOff(UnitError):
     """The model used up its tokens, mostly thinking, before it answered."""
 
@@ -106,6 +110,9 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
         if choice.get("finish_reason") == "length" or (empty and completion == max_tokens):
             outcome = "length"
             raise CutOff("model answer cut off at the token limit")
+        if empty and type(completion) is int and completion > 0 and _reasoning_tokens(usage) == completion:
+            outcome = "reasoning_only"
+            raise ReasoningOnly("model returned only reasoning")
         if not isinstance(content, str) or empty:
             raise ValueError("empty")
         outcome = "answered"
@@ -128,18 +135,26 @@ def ask(url: str, key: str, model: str, messages: list, timeout: int, max_tokens
     return content
 
 
+def _reasoning_tokens(usage):
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("completion_tokens_details")
+    if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+        return details["reasoning_tokens"]
+    return usage.get("reasoning_tokens")
+
+
 def _log_usage(usage, outcome, without_thinking, elapsed):
     # The proxy response is untrusted. Only emit numeric counters and local metadata.
     def count(source, key):
         value = source.get(key) if isinstance(source, dict) else None
         return value if type(value) is int and 0 <= value < 10**12 else None
 
-    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
-    reasoning = count(details, "reasoning_tokens")
+    reasoning = _reasoning_tokens(usage)
     print(json.dumps({"event": "llm_call", "outcome": outcome, "seconds": round(elapsed, 2),
                       "without_thinking": without_thinking, "prompt_tokens": count(usage, "prompt_tokens"),
                       "completion_tokens": count(usage, "completion_tokens"),
-                      "reasoning_tokens": reasoning if reasoning is not None else count(usage, "reasoning_tokens")}),
+                      "reasoning_tokens": reasoning if type(reasoning) is int and 0 <= reasoning < 10**12 else None}),
           file=sys.stderr, flush=True)
 
 
